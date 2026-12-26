@@ -33,7 +33,8 @@ const MANUAL_DATA = {
       { id: "knx_monitor_v11", title: "23. KNX Monitor, BACnet Trend & Token LAN"},
       { id: "install_v12", title: "24. Installazione Windows & Avvio Standalone"},
       { id: "resources_v125", title: "25. Risorse Esclusive & Controllo Generale"},
-      { id: "drivers_v130", title: "26. Driver di Protocollo & Verifica su Librerie Reali" }
+      { id: "drivers_v130", title: "26. Driver di Protocollo & Verifica su Librerie Reali" },
+      { id: "commissioning_v150", title: "27. Centro Collaudo: Diagnosi, Trend & Prove" }
     ],
     content: {
       intro: `
@@ -244,7 +245,7 @@ const MANUAL_DATA = {
               <tr><td><code>POST</code></td><td><code>/api/v1/scan/abort</code></td><td>Controllo</td><td>Arresto d'emergenza immediato di tutte le scansioni</td></tr>
               <tr><td><code>POST</code></td><td><code>/api/v1/sessions/diff</code></td><td>Intelligence</td><td>Confronto analitico Baseline vs Collaudo corrente</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/v1/report/pdf</code></td><td>Report</td><td>Download verbale di collaudo in PDF vettoriale</td></tr>
-              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Report</td><td>Download cartella as-built Excel a 8 fogli</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Report</td><td>Download cartella as-built Excel a 10 fogli</td></tr>
             </tbody>
           </table>
         </div>
@@ -627,6 +628,37 @@ const MANUAL_DATA = {
         <h4>Cosa resta da validare su impianto</h4>
         <p>I test dialogano con un server Modbus <strong>TCP</strong>: coprono la forma delle chiamate, la decodifica e il ciclo di scrittura, ma <strong>non</strong> la temporizzazione del bus <strong>RS485</strong> fisico (riconoscimento automatico del baudrate, pause fra frame, terminazioni di linea), l'identificazione dispositivo su seriale, il discovery BACnet/IP su rete di impianto e la cattura di pacchetti con Npcap.</p>
         <p>Queste restano verifiche da fare <strong>con strumentazione in linea</strong>, su un impianto o un banco di prova: nessuna automazione può sostituirle.</p>
+      `,
+      commissioning_v150: `
+        <h3>27. Centro Collaudo: Diagnosi, Trend &amp; Prove (v1.5.0)</h3>
+        <p>Si apre dal pulsante in testata. Nessuna delle tre funzioni scrive sui dispositivi: non serve sbloccare il Safe Mode.</p>
+
+        <h4>Diagnosi d'impianto</h4>
+        <ul>
+          <li>Rilegge i dati già raccolti, senza trasmettere nulla, e ordina i rilievi per gravità: identificativi duplicati, conflitti IP, parametri RS485 incoerenti, host non censiti, servizi in chiaro, punti in avaria.</li>
+          <li>Vede solo ciò che è stato scansionato: un impianto censito a metà può avere un punteggio alto.</li>
+        </ul>
+
+        <h4>Registratore Trend</h4>
+        <ul>
+          <li>Massimo 64 punti Modbus o BACnet. <em>Min</em> e <em>Max</em> sono soglie d'allarme facoltative.</li>
+          <li>Prosegue a browser chiuso, ma il computer che esegue BHAM deve restare acceso e non andare in sospensione.</li>
+          <li>Una lettura fallita interrompe la linea del grafico; dopo tre consecutive viene segnalata la perdita di comunicazione.</li>
+          <li>Una registrazione su RS485 occupa la porta: le scansioni sulla stessa porta vengono rifiutate finché non la si arresta.</li>
+        </ul>
+
+        <h4>Prove di accettazione</h4>
+        <ul>
+          <li>La bozza dall'inventario propone solo limiti di <em>plausibilità</em>: sostituirli con quelli di progetto.</li>
+          <li><strong>Superato</strong>: tutte positive. <strong>Con riserva</strong>: negative solo verifiche non obbligatorie. <strong>Non superato</strong>: almeno una obbligatoria fuori limite o non leggibile.</li>
+          <li>L'esito è sigillato con SHA-256, annotato nel Registro Manovre e riportato nei verbali. L'impronta rivela le modifiche all'archivio; non è una firma digitale.</li>
+        </ul>
+
+        <h4>Forzature BACnet</h4>
+        <ul>
+          <li>Lettura, forzatura e rilascio su dispositivi reali ora funzionano: prima della 1.5.0 fallivano sempre.</li>
+          <li>Sono stati provati su un dispositivo in locale, non ancora su controllori di altri costruttori: iniziare da un punto non critico e verificare l'effetto sul campo.</li>
+        </ul>
       `
     }
   },
@@ -658,7 +690,8 @@ const MANUAL_DATA = {
       { id: "knx_monitor_v11", title: "23. KNX Monitor, BACnet Trend & LAN Token"},
       { id: "install_v12", title: "24. Windows Installation & Standalone Startup"},
       { id: "resources_v125", title: "25. Exclusive Resources & General Review"},
-      { id: "drivers_v130", title: "26. Protocol Drivers & Real-Library Verification" }
+      { id: "drivers_v130", title: "26. Protocol Drivers & Real-Library Verification" },
+      { id: "commissioning_v150", title: "27. Commissioning Center: Diagnosis, Trends & Tests" }
     ],
     content: {
       intro: `
@@ -869,7 +902,7 @@ const MANUAL_DATA = {
               <tr><td><code>POST</code></td><td><code>/api/v1/scan/abort</code></td><td>Control</td><td>Emergency halt for all active scans and sniffers</td></tr>
               <tr><td><code>POST</code></td><td><code>/api/v1/sessions/diff</code></td><td>Intelligence</td><td>Deterministic Baseline vs Live Session comparison</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/v1/report/pdf</code></td><td>Report</td><td>Download vector PDF commissioning report</td></tr>
-              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Report</td><td>Download 8-sheet as-built Excel workbook</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Report</td><td>Download 10-sheet as-built Excel workbook</td></tr>
             </tbody>
           </table>
         </div>
@@ -1252,6 +1285,37 @@ const MANUAL_DATA = {
         <h4>What still needs plant validation</h4>
         <p>The tests talk to a Modbus <strong>TCP</strong> server: they cover call shape, decoding and the write cycle, but <strong>not</strong> physical <strong>RS485</strong> bus timing (auto-baud detection, inter-frame gaps, line termination), device identification over serial, BACnet/IP discovery on a plant network, or packet capture with Npcap.</p>
         <p>Those remain checks to run <strong>with instrumentation in the loop</strong>, on a plant or a test bench: no automation can replace them.</p>
+      `,
+      commissioning_v150: `
+        <h3>27. Commissioning Center: Diagnosis, Trends &amp; Tests (v1.5.0)</h3>
+        <p>Open it from the header button. None of the three functions writes to devices, so Safe Mode does not need to be unlocked.</p>
+
+        <h4>Plant diagnosis</h4>
+        <ul>
+          <li>Re-reads data already collected, transmitting nothing, and sorts findings by severity: duplicate identifiers, IP conflicts, inconsistent RS485 settings, uncatalogued hosts, cleartext services, faulty points.</li>
+          <li>It only sees what was scanned: a half-scanned plant can still score high.</li>
+        </ul>
+
+        <h4>Trend recorder</h4>
+        <ul>
+          <li>Up to 64 Modbus or BACnet points. <em>Min</em> and <em>Max</em> are optional alarm limits.</li>
+          <li>It keeps running with the browser closed, but the computer running BHAM must stay on and awake.</li>
+          <li>A failed read breaks the chart line; after three in a row, loss of communication is reported.</li>
+          <li>An RS485 recording holds the port: scans on the same port are refused until you stop it.</li>
+        </ul>
+
+        <h4>Acceptance tests</h4>
+        <ul>
+          <li>The draft from the inventory only proposes <em>plausibility</em> limits: replace them with the design ones.</li>
+          <li><strong>Passed</strong>: all checks pass. <strong>With reservations</strong>: only non-required checks failed. <strong>Failed</strong>: at least one required check is out of limits or unreadable.</li>
+          <li>The result is sealed with SHA-256, written to the Audit Journal and included in the reports. The hash reveals changes to the archive; it is not a digital signature.</li>
+        </ul>
+
+        <h4>BACnet overrides</h4>
+        <ul>
+          <li>Reading, overriding and relinquishing real devices now work: before 1.5.0 they always failed.</li>
+          <li>They were tested on a local device, not yet on third-party controllers: start with a non-critical point and check the effect in the field.</li>
+        </ul>
       `
     }
   },
@@ -1283,7 +1347,8 @@ const MANUAL_DATA = {
       { id: "knx_monitor_v11", title: "23. Monitor KNX, Trend BACnet y Token LAN"},
       { id: "install_v12", title: "24. Instalación en Windows y Arranque Standalone"},
       { id: "resources_v125", title: "25. Recursos Exclusivos y Revisión General"},
-      { id: "drivers_v130", title: "26. Controladores de Protocolo y Verificación Real" }
+      { id: "drivers_v130", title: "26. Controladores de Protocolo y Verificación Real" },
+      { id: "commissioning_v150", title: "27. Centro de Puesta en Marcha: Diagnóstico, Tendencias y Pruebas" }
     ],
     content: {
       intro: `
@@ -1436,7 +1501,7 @@ const MANUAL_DATA = {
               <tr><td><code>POST</code></td><td><code>/api/v1/scan/abort</code></td><td>Control</td><td>Parada de emergencia inmediata de todos los escaneos</td></tr>
               <tr><td><code>POST</code></td><td><code>/api/v1/sessions/diff</code></td><td>Inteligencia</td><td>Comparación analítica Línea Base vs Sesión Activa</td></tr>
               <tr><td><code>GET</code></td><td><code>/api/v1/report/pdf</code></td><td>Reporte</td><td>Descarga de informe de ensayo en PDF vectorial</td></tr>
-              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Reporte</td><td>Descarga de libro as-built en Excel de 8 hojas</td></tr>
+              <tr><td><code>GET</code></td><td><code>/api/v1/report/excel</code></td><td>Reporte</td><td>Descarga de libro as-built en Excel de 10 hojas</td></tr>
             </tbody>
           </table>
         </div>
@@ -1819,6 +1884,37 @@ const MANUAL_DATA = {
         <h4>Qué queda por validar en instalación</h4>
         <p>Las pruebas dialogan con un servidor Modbus <strong>TCP</strong>: cubren la forma de las llamadas, la decodificación y el ciclo de escritura, pero <strong>no</strong> la temporización del bus <strong>RS485</strong> físico (detección automática de baudios, pausas entre tramas, terminaciones de línea), la identificación de dispositivo por serie, el discovery BACnet/IP en red de instalación ni la captura de paquetes con Npcap.</p>
         <p>Esas siguen siendo comprobaciones a realizar <strong>con instrumentación en línea</strong>, sobre una instalación o un banco de pruebas: ninguna automatización puede sustituirlas.</p>
+      `,
+      commissioning_v150: `
+        <h3>27. Centro de Puesta en Marcha: Diagnóstico, Tendencias y Pruebas (v1.5.0)</h3>
+        <p>Se abre desde el botón de la cabecera. Ninguna de las tres funciones escribe en los dispositivos: no hace falta desbloquear el Safe Mode.</p>
+
+        <h4>Diagnóstico de planta</h4>
+        <ul>
+          <li>Relee los datos ya recopilados, sin transmitir nada, y ordena los hallazgos por gravedad: identificadores duplicados, conflictos IP, parámetros RS485 incoherentes, hosts no censados, servicios sin cifrar, puntos averiados.</li>
+          <li>Solo ve lo que se ha escaneado: una planta censada a medias puede tener una puntuación alta.</li>
+        </ul>
+
+        <h4>Registrador de tendencias</h4>
+        <ul>
+          <li>Hasta 64 puntos Modbus o BACnet. <em>Mín</em> y <em>Máx</em> son umbrales de alarma opcionales.</li>
+          <li>Continúa con el navegador cerrado, pero el equipo que ejecuta BHAM debe seguir encendido y sin suspenderse.</li>
+          <li>Una lectura fallida interrumpe la línea del gráfico; tras tres seguidas se avisa de la pérdida de comunicación.</li>
+          <li>Una grabación en RS485 ocupa el puerto: los escaneos en el mismo puerto se rechazan hasta que se detenga.</li>
+        </ul>
+
+        <h4>Pruebas de aceptación</h4>
+        <ul>
+          <li>El borrador desde el inventario solo propone límites de <em>plausibilidad</em>: sustitúyelos por los de proyecto.</li>
+          <li><strong>Superado</strong>: todas positivas. <strong>Con reservas</strong>: solo fallan verificaciones no obligatorias. <strong>No superado</strong>: al menos una obligatoria fuera de límite o ilegible.</li>
+          <li>El resultado se sella con SHA-256, se anota en el registro de maniobras y se incluye en las actas. La huella revela cambios en el archivo; no es una firma digital.</li>
+        </ul>
+
+        <h4>Forzados BACnet</h4>
+        <ul>
+          <li>La lectura, el forzado y la liberación en dispositivos reales ya funcionan: antes de la 1.5.0 fallaban siempre.</li>
+          <li>Se han probado con un dispositivo local, todavía no con controladores de otros fabricantes: empieza por un punto no crítico y comprueba el efecto en campo.</li>
+        </ul>
       `
     }
   }

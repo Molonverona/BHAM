@@ -2,8 +2,34 @@
 
 > Analisi statica del sorgente eseguita il 2026-09-29 (riferita allo stato v0.3.0).
 > **Stato di Risoluzione (v0.8.0):** Tutti gli 11 rilievi (#1–#11) sono stati integralmente risolti nelle release v0.4.0 – v0.8.0 (thread-safe event loop dispatching, serial sniffer error propagation, CIDR expansion, background tempfile cleanup, Safe Mode, e certificazione Write-Ahead Log).
+> **BACnet reale e verbali (v1.5.0, 2026-12-26):** le operazioni sui punti BACnet reali non avevano mai funzionato e i verbali fallivano con dati reali: vedi la sezione seguente.
 > **Avanzamento driver (v1.3.0, 2026-10-27):** l'aggiornamento di pymodbus, bacpypes3, scapy e reportlab alle versioni correnti — rinviato in v1.2.5 proprio per il rischio sul comportamento sul filo — ha portato a galla **tre rotture reali invisibili alla suite**: vedi la sezione dedicata sotto.
 > **Verifica indipendente (v1.2.5, 2026-10-25):** la chiusura degli 11 rilievi è stata ricontrollata sul codice attuale e **risulta confermata**; sono però emersi 6 rilievi nuovi, documentati nella sezione seguente, tutti risolti in v1.2.5.
+
+---
+
+# BACnet reale, verbali ed esportazioni v1.5.0 (2026-12-26)
+
+Stessa causa di fondo dei rilievi D1–D3: percorsi provati solo sul simulatore, o
+con dati di test di forma diversa da quella prodotta dagli scanner.
+
+| # | Gravità | Rilievo | Effetto in campo | Correzione |
+|---|---|---|---|---|
+| E1 | 🔴 | `field_tools` importava `_make_application`, inesistente | Ogni lettura/forzatura/rilascio BACnet falliva dichiarando assente la libreria | `scanners/bacnet_client.py` |
+| E2 | 🔴 | bacpypes3 *restituisce* Error/Reject/Abort | Una forzatura rifiutata sarebbe finita nel Registro Manovre come riuscita | Il client li converte in `BACnetError` |
+| E3 | 🔴 | `bool("inactive")` è `True` | Il comando «off» avrebbe acceso l'uscita | `parse_binary` |
+| E4 | 🔴 | `", ".join()` sulle chiavi intere dei servizi | Excel e PDF in errore 500 | `reports/common.py` |
+| E5 | 🔴 | Live Log in `innerHTML` senza escape | Un hostname ostile esegue codice nella console | `escapeHtml` in `log()` |
+| E6 | 🟠 | Esportazioni e diff leggevano chiavi diverse da quelle degli scanner | Tag con indirizzo 0 e senza nome | `core/bacnet_objects.py` normalizza |
+| E7 | 🟠 | Explorer legato a 127.0.0.1, firma `request()` errata | Nessun oggetto né vendor dai controllori in LAN | IP locale scelto in base al bersaglio |
+| E8 | 🟠 | Conflitti di indirizzo sovrascritti in silenzio | Device ID duplicati invisibili | `AppState.address_conflicts()` |
+| E9 | 🟡 | Quick read bloccante e non serializzato | Interfaccia ferma, collisioni sul bus | Lock per endpoint e thread dedicato |
+
+E2 ed E3 non si sono mai manifestati solo perché E1 impediva qualunque scrittura:
+correggere il primo senza gli altri avrebbe reso il prodotto pericoloso.
+
+**Limite dichiarato:** la verifica usa un dispositivo bacpypes3 su loopback. Rete
+di impianto, BBMD, controllori di terze parti e RS485 fisico restano da provare.
 
 ---
 

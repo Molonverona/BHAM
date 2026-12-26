@@ -19,9 +19,12 @@ from __future__ import annotations
 import asyncio
 import struct
 import time
+import weakref
 from typing import Any, Optional
 
+from core import resource_guard
 from core.audit_journal import audit_journal
+from core.bacnet_objects import canonical_type, normalize_object
 from core.logger import logger
 from core.safe_mode import safe_mode
 from core.simulator import simulator
@@ -159,6 +162,34 @@ def encode_modbus_value(val: Any, data_type: str = "uint16") -> list[int]:
     return [int(val) & 0xFFFF]
 
 
+# ── Accesso serializzato al bus ───────────────────────────────────────────────
+
+#: Prefisso di sessione dei servizi che leggono tramite questo modulo (e quindi
+#: già serializzati da `_endpoint_lock`): la loro rivendicazione della porta
+#: esclude le scansioni, non le letture puntuali.
+SHARED_READER_PREFIX = "trend:"
+
+_endpoint_locks: "weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def _endpoint_lock(protocol: str, port: Optional[str], ip: Optional[str], tcp_port: int) -> asyncio.Lock:
+    """Un solo dialogo alla volta per porta seriale o gateway TCP."""
+    key = f"tcp:{ip}:{tcp_port}" if protocol.lower() == "tcp" and ip else f"serial:{port}"
+    locks = _endpoint_locks.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(key, asyncio.Lock())
+
+
+def _serial_port_busy(protocol: str, port: Optional[str]) -> Optional[str]:
+    """Messaggio d'errore se una scansione detiene la porta seriale richiesta."""
+    if protocol.lower() == "tcp" or not port:
+        return None
+    holder = resource_guard.claim_for(resource_guard.serial_resource(port))
+    if holder is None or holder.session_id.startswith(SHARED_READER_PREFIX):
+        return None
+    return (f"Porta {port} in uso da «{holder.label}»: due master sullo stesso bus "
+            "falserebbero entrambe le letture. Attendi il termine o arresta l'operazione.")
+
+
 # ── Modbus Quick Commander Execution ──────────────────────────────────────────
 
 async def modbus_quick_read(
@@ -187,13 +218,14 @@ async def modbus_quick_read(
 
     # Se il simulatore è attivo e l'indirizzo/porta corrisponde a un device virtuale
     if simulator.is_active:
+        sim_slave = simulator.resolve_slave(slave_id, ip if protocol.lower() == "tcp" else None)
         values: list[Any] = []
         if function_code in (1, 2):
             for i in range(count):
-                values.append(simulator.read_modbus_coil(slave_id, address + i))
+                values.append(simulator.read_modbus_coil(sim_slave, address + i))
         else:
             for i in range(count):
-                values.append(simulator.read_modbus_register(slave_id, address + i))
+                values.append(simulator.read_modbus_register(sim_slave, address + i))
 
         decoding = decode_modbus_value(values) if function_code in (3, 4) else {}
         elapsed = round((time.monotonic() - t0) * 1000, 1)
@@ -219,6 +251,26 @@ async def modbus_quick_read(
             "error": None,
         }
 
+    busy = _serial_port_busy(protocol, port)
+    if busy:
+        return {"success": False, "status": "busy", "error": busy, "elapsed_ms": 0.0}
+
+    # pymodbus sincrono: eseguito sull'event loop fermava WebSocket e API per
+    # tutta la durata del timeout, a ogni lettura.
+    async with _endpoint_lock(protocol, port, ip, tcp_port):
+        return await asyncio.to_thread(
+            _modbus_read_blocking, protocol, port, baudrate, parity, stopbits,
+            ip, tcp_port, slave_id, function_code, address, count, timeout,
+        )
+
+
+def _modbus_read_blocking(
+    protocol: str, port: Optional[str], baudrate: int, parity: str, stopbits: int,
+    ip: Optional[str], tcp_port: int, slave_id: int, function_code: int,
+    address: int, count: int, timeout: float,
+) -> dict[str, Any]:
+    """Lettura Modbus su hardware reale. Bloccante: invocare da un thread."""
+    t0 = time.monotonic()
     # Interrogazione hardware reale via pymodbus
     try:
         from pymodbus.client import ModbusSerialClient, ModbusTcpClient
@@ -333,6 +385,36 @@ async def modbus_quick_read(
 
 
 async def modbus_quick_write(
+    protocol: str = "rtu",
+    port: Optional[str] = None,
+    baudrate: int = 9600,
+    parity: str = "N",
+    stopbits: int = 1,
+    ip: Optional[str] = None,
+    tcp_port: int = 502,
+    slave_id: int = 1,
+    function_code: int = 6,
+    address: int = 0,
+    values: Optional[list[Any]] = None,
+    data_type: str = "uint16",
+    timeout: float = 0.8,
+) -> dict[str, Any]:
+    """
+    Scrive registri o coil (FC05/06/15/16) serializzando l'accesso all'endpoint
+    con le letture in corso (Registratore Trend, prove di collaudo, Watch List).
+    """
+    if not simulator.is_active:
+        busy = _serial_port_busy(protocol, port)
+        if busy:
+            return {"success": False, "status": "busy", "error": busy, "elapsed_ms": 0.0}
+    async with _endpoint_lock(protocol, port, ip, tcp_port):
+        return await _modbus_quick_write_unlocked(
+            protocol, port, baudrate, parity, stopbits, ip, tcp_port, slave_id,
+            function_code, address, values, data_type, timeout,
+        )
+
+
+async def _modbus_quick_write_unlocked(
     protocol: str = "rtu",
     port: Optional[str] = None,
     baudrate: int = 9600,
@@ -717,10 +799,8 @@ async def bacnet_point_override(
 
     # Interrogazione su rete BACnet/IP reale
     try:
-        from bacpypes3.app import Application
-        from bacpypes3.pdu import Address
-        from bacpypes3.primitivedata import Null, Real, CharacterString, Boolean, Unsigned
-        from scanners.bacnet import _make_application, _safe_close
+        import bacpypes3  # noqa: F401
+        from scanners.bacnet_client import bacnet_client
     except ImportError:
         err_msg = "Libreria bacpypes3 non installata."
         audit_journal.record_result(
@@ -771,35 +851,16 @@ async def bacnet_point_override(
             "elapsed_ms": 0.0,
         }
 
-    app = None
     try:
-        app = _make_application()
-        target_pdu = Address(target_addr)
-        obj_ident = f"{object_type},{instance}"
-
-        # Valore BACnet tipizzato
-        val_to_write: Any
-        if is_relinquish:
-            val_to_write = Null()
-        elif "binary" in object_type.lower():
-            val_to_write = Boolean(bool(value) or str(value).lower() in ("1", "true", "active"))
-        elif "analog" in object_type.lower():
-            val_to_write = Real(float(value))
-        elif "multistate" in object_type.lower():
-            val_to_write = Unsigned(int(value))
-        else:
-            val_to_write = CharacterString(str(value))
-
-        await asyncio.wait_for(
-            app.write_property(
-                target_pdu,
-                obj_ident,
-                "present-value",
-                val_to_write,
-                priority=priority,
-            ),
-            timeout=timeout,
-        )
+        # Un rifiuto del dispositivo solleva BACnetError e finisce nel ramo
+        # d'errore: il Registro Manovre non deve certificare come riuscita una
+        # forzatura mai avvenuta.
+        async with bacnet_client(target_addr) as client:
+            await client.write_present_value(
+                target_addr, object_type, instance,
+                None if is_relinquish else value,
+                priority=priority, timeout=timeout,
+            )
 
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         action_desc = f"Relinquish priorità {priority}" if is_relinquish else f"Forzatura a '{value}' (priorità {priority})"
@@ -856,12 +917,6 @@ async def bacnet_point_override(
             "error": err_msg,
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
         }
-    finally:
-        if app:
-            try:
-                _safe_close(app)
-            except Exception:
-                pass
 
 
 async def bacnet_point_read(
@@ -882,10 +937,8 @@ async def bacnet_point_read(
         objs = simulator.get_bacnet_objects(device_id)
         target_obj = None
         for o in objs:
-            if o.get("type") == object_type and o.get("instance") == instance:
-                target_obj = o
-                break
-            if o.get("identifier") == f"{object_type}:{instance}":
+            norm = normalize_object(o)
+            if norm["type"] == canonical_type(object_type) and norm["instance"] == instance:
                 target_obj = o
                 break
 
@@ -921,9 +974,9 @@ async def bacnet_point_read(
 
     # Reale BACnet/IP
     try:
-        from bacpypes3.app import Application
-        from bacpypes3.pdu import Address
-        from scanners.bacnet import _make_application, _safe_close
+        import bacpypes3  # noqa: F401
+        from scanners.bacnet import unit_label
+        from scanners.bacnet_client import BACnetError, bacnet_client
     except ImportError:
         return {
             "success": False,
@@ -961,26 +1014,16 @@ async def bacnet_point_read(
             "error": f"Indirizzo di rete non disponibile per il device {device_id}.",
         }
 
-    app = None
     try:
-        app = _make_application()
-        target_pdu = Address(target_addr)
-        obj_ident = f"{object_type},{instance}"
-
-        val = await asyncio.wait_for(
-            app.read_property(target_pdu, obj_ident, "present-value"),
-            timeout=timeout,
-        )
-        units = ""
-        try:
-            u_val = await asyncio.wait_for(
-                app.read_property(target_pdu, obj_ident, "units"),
-                timeout=min(0.5, timeout),
-            )
-            if u_val is not None:
-                units = str(u_val)
-        except Exception:
-            pass
+        async with bacnet_client(target_addr) as client:
+            val = await client.read_present_value(target_addr, object_type, instance, timeout=timeout)
+            units = ""
+            if "analog" in object_type.lower():
+                try:
+                    units = unit_label(await client.read(
+                        target_addr, object_type, instance, "units", timeout=min(0.5, timeout)))
+                except BACnetError:
+                    pass
 
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         return {
@@ -1011,12 +1054,6 @@ async def bacnet_point_read(
             "elapsed_ms": elapsed,
             "error": str(exc),
         }
-    finally:
-        if app:
-            try:
-                _safe_close(app)
-            except Exception:
-                pass
 
 
 # ── Modbus Stress Test & Bus Latency Benchmark ────────────────────────────────

@@ -31,6 +31,7 @@
 22. [Device Commissioning State & As-Built Checklist](#22-device-commissioning-state--as-built-checklist)
 23. [Mobile QR Code LAN Access](#23-mobile-qr-code-lan-access)
 24. [KNX Group Monitor Endpoints](#24-knx-group-monitor-endpoints)
+25. [Commissioning Center](#25-commissioning-center)
 
 ---
 
@@ -1369,3 +1370,44 @@ Clears the in-memory circular telegram buffer and broadcasts a `knx_telegrams_cl
     "cleared": true
   }
   ```
+
+---
+
+## 25. Commissioning Center
+
+Prefix: `/api/v1/commissioning`. Nothing here writes to field devices, so Safe Mode does not need to be unlocked.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/diagnosis` | Rule-based diagnosis of data already collected. `score` is `null` when the inventory is empty |
+| `GET` | `/points` | Points available in the inventory, ready to use in trends and plans |
+| `GET` / `POST` | `/trends` | List / start recordings. `409` when the serial port is in use |
+| `GET` / `DELETE` | `/trends/{id}` | Detail with downsampled series (`?buckets=`) / delete. `409` when still running |
+| `POST` | `/trends/{id}/stop` | Stop a recording |
+| `GET` | `/trends/{id}/csv` | Raw samples |
+| `GET` / `POST` | `/plans` | List / create acceptance plans |
+| `GET` | `/plans/draft` | Draft checks generated from the inventory |
+| `PUT` / `DELETE` | `/plans/{id}` | Update / delete a plan |
+| `POST` | `/plans/{id}/run` | Run a plan: `{"operator": "...", "job_order": "...", "apply_to_devices": true}` |
+| `GET` | `/runs`, `/runs/{id}` | Results, with SHA-256 `digest` and recomputed `intact` flag |
+
+**Start a recording**
+```json
+{
+  "name": "AHU-1 overnight",
+  "interval_s": 60,
+  "duration_s": 28800,
+  "points": [
+    {
+      "point": {"label": "Supply temp", "protocol": "bacnet", "device_id": 1001, "object_type": "analog-input", "instance": 1, "unit": "°C"},
+      "low": 16, "high": 24
+    }
+  ]
+}
+```
+Limits: 64 points per recording, minimum interval 1 s.
+
+**Acceptance operators:** `readable`, `approx` (`expected` ± `tolerance`), `between` (`low`, `high`), `gte` / `lte` (`expected`).
+**Verdicts:** `passed`, `reserve` (only non-required checks failed), `failed`.
+
+**WebSocket events:** `trend_sample`, `trend_event` (`kind`: `high`, `low`, `comm_lost`, `clear`), `trend_finished`.

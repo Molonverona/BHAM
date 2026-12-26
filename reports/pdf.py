@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 import warnings
 
 # ReportLab 4.2.5 triggers DeprecationWarning for ast.NameConstant on Python 3.12+
@@ -31,8 +32,14 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from core.acceptance import runs_for_report
+from core.bacnet_objects import normalize_objects
 from core.config import settings
+from core.plant_doctor import diagnose
 from data.state import state
+from reports.common import (
+    RESULT_LABELS, SEVERITY_LABELS, format_services, pdf_text, register_fields, verdict_label,
+)
 
 
 class NumberedCanvas(canvas.Canvas):
@@ -177,7 +184,7 @@ def generate_pdf(filepath: str) -> str:
     elements: list[Any] = []
 
     # ── Header Documento / Cover Block ───────────────────────────────────────
-    elements.append(Paragraph("⚡ BHAM – BACS Discovery Report", title_style))
+    elements.append(Paragraph("BHAM – BACS Discovery Report", title_style))
     elements.append(Paragraph("Automated Commissioning & Network Topology Inspection", subtitle_style))
     elements.append(Spacer(1, 10))
     elements.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#0284C7"), spaceAfter=14))
@@ -190,7 +197,7 @@ def generate_pdf(filepath: str) -> str:
     meta_table_data = [
         [
             Paragraph("Sito / Impianto:", meta_label_style),
-            Paragraph(site_name, meta_val_style),
+            Paragraph(escape(site_name), meta_val_style),
             Paragraph("Data Generazione:", meta_label_style),
             Paragraph(now_str, meta_val_style),
         ],
@@ -273,7 +280,7 @@ def generate_pdf(filepath: str) -> str:
                 Paragraph(d.protocol.value.replace("_", " ").upper(), tbl_cell_center),
                 Paragraph(endpoint, tbl_cell_style),
                 Paragraph(resp_ms, tbl_cell_center),
-                Paragraph(vendor_model, tbl_cell_style),
+                Paragraph(escape(vendor_model), tbl_cell_style),
             ])
 
         col_w = [55, 80, 140, 75, 165]
@@ -311,9 +318,9 @@ def generate_pdf(filepath: str) -> str:
             bn_rows.append([
                 Paragraph(str(d.device_id), tbl_cell_bold),
                 Paragraph(d.address, tbl_cell_style),
-                Paragraph(d.vendor_name or "—", tbl_cell_style),
-                Paragraph(d.model_name or "—", tbl_cell_style),
-                Paragraph(d.firmware_revision or "—", tbl_cell_center),
+                Paragraph(escape(d.vendor_name or "—"), tbl_cell_style),
+                Paragraph(escape(d.model_name or "—"), tbl_cell_style),
+                Paragraph(escape(d.firmware_revision or "—"), tbl_cell_center),
             ])
 
         col_w = [65, 110, 125, 130, 85]
@@ -390,7 +397,7 @@ def generate_pdf(filepath: str) -> str:
         ip_rows = [ip_headers]
         for h in sorted(state.ip_hosts.values(), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
             vendor_str = getattr(h, "vendor", "") or "—"
-            services_str = ", ".join(h.services) if getattr(h, "services", None) else (", ".join(str(p) for p in h.open_ports) if h.open_ports else "—")
+            services_str = format_services(h.services) if h.services else (", ".join(str(p) for p in h.open_ports) if h.open_ports else "—")
             latency_str = f"{round(h.response_time_ms, 1)} ms" if getattr(h, "response_time_ms", None) else "—"
             hostname_str = h.hostname or "—"
             if getattr(h, "hostname_source", None):
@@ -398,8 +405,8 @@ def generate_pdf(filepath: str) -> str:
             ip_rows.append([
                 Paragraph(h.ip, tbl_cell_bold),
                 Paragraph(h.mac or "—", tbl_cell_center),
-                Paragraph(vendor_str, tbl_cell_style),
-                Paragraph(hostname_str, tbl_cell_style),
+                Paragraph(escape(vendor_str), tbl_cell_style),
+                Paragraph(escape(hostname_str), tbl_cell_style),
                 Paragraph(services_str, tbl_cell_style),
                 Paragraph(latency_str, tbl_cell_center),
             ])
@@ -460,9 +467,9 @@ def generate_pdf(filepath: str) -> str:
 
     for n, depth in tree_walk:
         indent = "&nbsp;" * (depth * 5)
-        prefix = "• " if depth >= 3 else ("└─ " if depth == 2 else ("├─ " if depth == 1 else "🖥️ "))
-        sub = f" <font color='#64748B'>({n.get('sublabel')})</font>" if n.get("sublabel") else ""
-        label_html = f"{indent}{prefix}<b>{n.get('label', '')}</b>{sub}"
+        prefix = "• " if depth else ""
+        sub = f" <font color='#64748B'>({escape(str(n.get('sublabel')))})</font>" if n.get("sublabel") else ""
+        label_html = f"{indent}{prefix}<b>{escape(str(n.get('label', '')))}</b>{sub}"
 
         cat = n.get("category", "device")
         lvl_str = level_names.get(cat, f"Lvl {depth}")
@@ -514,10 +521,10 @@ def generate_pdf(filepath: str) -> str:
             if d.registers:
                 for reg_addr, rdata in sorted(d.registers.items(), key=lambda x: str(x[0])):
                     if isinstance(rdata, dict):
-                        hex_val = rdata.get("hex", "")
-                        dec_val = rdata.get("int16", rdata.get("dec", ""))
-                        float_val = rdata.get("float32", "")
-                        desc = rdata.get("description", rdata.get("label", ""))
+                        reg = register_fields(rdata)
+                        reg_addr = reg["address"] if reg["address"] is not None else reg_addr
+                        hex_val, dec_val = reg["hex"], reg["int16"]
+                        float_val, desc = reg["float32"], reg["description"]
                     else:
                         hex_val = hex(rdata) if isinstance(rdata, int) else ""
                         dec_val = str(rdata)
@@ -530,7 +537,7 @@ def generate_pdf(filepath: str) -> str:
                         Paragraph(str(hex_val), tbl_cell_center),
                         Paragraph(str(dec_val), tbl_cell_center),
                         Paragraph(str(float_val), tbl_cell_center),
-                        Paragraph(str(desc) or "—", tbl_cell_style),
+                        Paragraph(escape(str(desc)) or "—", tbl_cell_style),
                     ])
         col_w_reg = [45, 95, 60, 65, 65, 80, 105]
         t_regs = Table(reg_rows, colWidths=col_w_reg, repeatRows=1)
@@ -564,19 +571,17 @@ def generate_pdf(filepath: str) -> str:
         obj_rows = [obj_headers]
         for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
             if d.object_list:
-                for obj in d.object_list:
-                    obj_id = obj.get("object_identifier") or obj.get("id", "")
-                    obj_type = obj.get("object_type") or obj.get("type", "")
-                    obj_name = obj.get("object_name") or obj.get("name", "")
-                    pval = obj.get("present_value")
+                for obj in normalize_objects(d.object_list):
+                    obj_id, obj_type, obj_name = obj["identifier"], obj["type"], obj["name"]
+                    pval = obj["present_value"]
                     pval_str = str(pval) if pval is not None else "—"
-                    units = obj.get("units", "—")
+                    units = obj["units"] or "—"
                     obj_rows.append([
                         Paragraph(str(d.device_id), tbl_cell_bold),
                         Paragraph(str(obj_type), tbl_cell_center),
                         Paragraph(str(obj_id), tbl_cell_style),
-                        Paragraph(str(obj_name), tbl_cell_style),
-                        Paragraph(pval_str, tbl_cell_center),
+                        Paragraph(escape(str(obj_name)), tbl_cell_style),
+                        Paragraph(escape(pval_str), tbl_cell_center),
                         Paragraph(str(units) or "—", tbl_cell_center),
                     ])
         col_w_obj = [55, 75, 85, 155, 85, 60]
@@ -624,10 +629,10 @@ def generate_pdf(filepath: str) -> str:
             name = f"{d.vendor_name or 'Modbus'} {d.product_name or ''} (ID {d.slave_id})".strip()
             checklist_rows.append([
                 Paragraph("Modbus", tbl_cell_style),
-                Paragraph(name, tbl_cell_bold),
+                Paragraph(escape(name), tbl_cell_bold),
                 Paragraph(ep, tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(d.commissioning_notes or "—", tbl_cell_style),
+                Paragraph(d.commissioning_notes and escape(d.commissioning_notes) or "—", tbl_cell_style),
             ])
 
         for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
@@ -635,10 +640,10 @@ def generate_pdf(filepath: str) -> str:
             name = f"{d.vendor_name or 'BACnet'} {d.model_name or ''} (ID {d.device_id})".strip()
             checklist_rows.append([
                 Paragraph("BACnet/IP", tbl_cell_style),
-                Paragraph(name, tbl_cell_bold),
+                Paragraph(escape(name), tbl_cell_bold),
                 Paragraph(d.address, tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(d.commissioning_notes or "—", tbl_cell_style),
+                Paragraph(d.commissioning_notes and escape(d.commissioning_notes) or "—", tbl_cell_style),
             ])
 
         for k in sorted(state.knx_devices.values(), key=lambda x: x.individual_address):
@@ -646,10 +651,10 @@ def generate_pdf(filepath: str) -> str:
             name = f"{k.device_name or 'KNX Device'} ({k.individual_address})".strip()
             checklist_rows.append([
                 Paragraph("KNXnet/IP", tbl_cell_style),
-                Paragraph(name, tbl_cell_bold),
+                Paragraph(escape(name), tbl_cell_bold),
                 Paragraph(k.ip_address, tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(k.commissioning_notes or "—", tbl_cell_style),
+                Paragraph(k.commissioning_notes and escape(k.commissioning_notes) or "—", tbl_cell_style),
             ])
 
         col_w_check = [70, 160, 95, 95, 95]
@@ -667,6 +672,75 @@ def generate_pdf(filepath: str) -> str:
                 t_check_style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#F0FDFA")))
         t_check.setStyle(TableStyle(t_check_style))
         elements.append(t_check)
+
+    # ── 9. Diagnosi d'Impianto ───────────────────────────────────────────────
+    def _styled_table(rows: list, widths: list[int], header: str, stripe: str) -> Table:
+        style = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(header)),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor(stripe)]),
+        ]
+        return Table(rows, colWidths=widths, repeatRows=1, style=TableStyle(style))
+
+    def _txt(value: Any, style: ParagraphStyle = tbl_cell_style) -> Paragraph:
+        return Paragraph(pdf_text(value) or "—", style)
+
+    diagnosis = diagnose()
+    if diagnosis["score"] is not None:
+        elements.append(Spacer(1, 16))
+        elements.append(Paragraph(f"9. Diagnosi d'Impianto (indice {diagnosis['score']}/100)", h2_style))
+        if not diagnosis["findings"]:
+            elements.append(_txt(f"Nessun rilievo su {diagnosis['rules_evaluated']} regole valutate."))
+        else:
+            sev_colors = {"critical": "#DC2626", "warning": "#B45309", "info": "#475569"}
+            rows = [[Paragraph(h, tbl_hdr_style) for h in ("Gravità", "Rilievo", "Azione Consigliata")]]
+            for f in diagnosis["findings"]:
+                shown = "; ".join(f["entities"][:8])
+                if f["entity_count"] > 8:
+                    shown += f" (+{f['entity_count'] - 8})"
+                rows.append([
+                    Paragraph(f"<font color='{sev_colors[f['severity']]}'><b>{SEVERITY_LABELS[f['severity']]}</b></font>",
+                              tbl_cell_center),
+                    Paragraph(f"<b>{pdf_text(f['title'])}</b><br/>{pdf_text(f['detail'])}"
+                              + (f"<br/><font color='#64748B'>{pdf_text(shown)}</font>" if shown else ""),
+                              tbl_cell_style),
+                    _txt(f["action"]),
+                ])
+            elements.append(_styled_table(rows, [65, 275, 175], "#334155", "#F8FAFC"))
+
+    # ── 10. Prove di Accettazione ────────────────────────────────────────────
+    runs = runs_for_report()
+    if runs:
+        elements.append(Spacer(1, 16))
+        elements.append(Paragraph(f"10. Prove di Accettazione ({len(runs)})", h2_style))
+        res_colors = {"pass": "#16A34A", "fail": "#DC2626", "error": "#B45309"}
+        for run in runs:
+            c = run["counts"]
+            elements.append(Paragraph(
+                f"<b>{pdf_text(run['plan_name'])}</b> – {verdict_label(run)}: {c['pass']} superate, "
+                f"{c['fail']} fuori limite, {c['error']} non leggibili.", meta_val_style))
+            elements.append(Paragraph(
+                f"Collaudatore: {pdf_text(run['operator'])} – Commessa: {pdf_text(run['job_order']) or '—'} – "
+                f"{run['finished_at'][:19].replace('T', ' ')} UTC", tbl_cell_style))
+            elements.append(Paragraph(f"SHA-256: {run['digest']}"
+                                      + ("" if run["intact"] else " – <b>DOCUMENTO ALTERATO</b>"), tbl_cell_style))
+            elements.append(Spacer(1, 4))
+            rows = [[Paragraph(h, tbl_hdr_style) for h in ("Punto", "Criterio", "Misurato", "Esito")]]
+            for r in run["results"]:
+                measured = f"{r['measured_text']} {r['unit']}".strip() if r["status"] != "error" else "—"
+                rows.append([
+                    Paragraph(f"<b>{pdf_text(r['label'])}</b><br/><font color='#64748B'>{pdf_text(r['reference'])}</font>",
+                              tbl_cell_style),
+                    _txt(r["criterion"], tbl_cell_center),
+                    _txt(measured, tbl_cell_center),
+                    Paragraph(f"<font color='{res_colors[r['status']]}'><b>{RESULT_LABELS[r['status']]}</b></font>"
+                              + ("" if r["required"] else "<br/>(facoltativa)"), tbl_cell_center),
+                ])
+            elements.append(_styled_table(rows, [245, 100, 85, 85], "#0F766E", "#F0FDFA"))
+            elements.append(Spacer(1, 10))
 
     # Compilazione documento con il canvas personalizzato
     doc.build(elements, canvasmaker=NumberedCanvas)

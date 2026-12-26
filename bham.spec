@@ -160,6 +160,16 @@ hiddenimports = [
     'scanners.field_tools',
     'scanners.ip_scanner',
     'api.schemas',
+    'api.commissioning',
+    'core.acceptance',
+    'core.bacnet_objects',
+    'core.commissioning_store',
+    'core.plant_doctor',
+    'core.trend_recorder',
+    'reports.common',
+    'scanners.bacnet_client',
+    'scanners.point_reader',
+    'sqlite3',
 ]
 
 a = Analysis(

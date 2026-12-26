@@ -394,8 +394,15 @@ async def start_ip_scan(req: IPScanRequest) -> dict:
     description="Invia il segnale di abort immediato a tutti i motori di scansione e sniffer in esecuzione, rilasciando subito porte seriali e socket.",
 )
 async def abort_all_scans() -> dict:
+    from core.trend_recorder import trend_recorder
     from scanners.base import abort_all
-    return {"aborted": True, "sessions": abort_all()}
+    # Chi preme l'arresto d'emergenza vuole il bus in silenzio: anche le
+    # campagne trend stanno interrogando i dispositivi.
+    stopped = abort_all()
+    for campaign_id in trend_recorder.active_ids:
+        if await trend_recorder.stop(campaign_id, status="interrupted"):
+            stopped.append(f"trend:{campaign_id}")
+    return {"aborted": True, "sessions": stopped}
 
 
 @router.post(

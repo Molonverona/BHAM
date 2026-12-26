@@ -48,6 +48,11 @@ class AppState:
         self.bacnet_devices: dict[int, BACnetDevice] = {}   # key: device_id
         self.knx_devices: dict[str, KNXDevice] = {}         # key: "<ip>:<addr>"
         self.ip_hosts: dict[str, IPHost] = {}               # key: ip
+        # Chi ha rivendicato ciascun identificativo: gli inventari sono
+        # dizionari, quindi un duplicato (stesso Device ID su due controllori,
+        # stesso IP da due MAC) sovrascriveva il primo senza lasciare traccia.
+        self._bacnet_id_claims: dict[int, set[str]] = {}
+        self._ip_mac_claims: dict[str, set[str]] = {}
         self.knx_telegrams: list[KNXTelegram] = []          # Circular buffer telegrammi monitor
         self.max_knx_telegrams: int = 1000
         # Tetto sullo storico scansioni: senza di esso cresceva per tutta la
@@ -134,7 +139,24 @@ class AppState:
     def upsert_bacnet(self, device: BACnetDevice) -> None:
         with self._state_lock:
             self.bacnet_devices[device.device_id] = device
+            self._bacnet_id_claims.setdefault(device.device_id, set()).add(device.address)
         self._notify({"event": "device_found", "protocol": "bacnet", "device": device.model_dump(mode="json")})
+
+    def record_bacnet_id_claim(self, device_id: int, address: str) -> None:
+        """Annota che `address` ha risposto all'I-Am con `device_id`."""
+        with self._state_lock:
+            self._bacnet_id_claims.setdefault(device_id, set()).add(address)
+
+    def _conflicts_locked(self) -> dict[str, dict[str, list[str]]]:
+        return {
+            "bacnet_ids": {str(k): sorted(v) for k, v in self._bacnet_id_claims.items() if len(v) > 1},
+            "ip_macs": {k: sorted(v) for k, v in self._ip_mac_claims.items() if len(v) > 1},
+        }
+
+    def address_conflicts(self) -> dict[str, dict[str, list[str]]]:
+        """Identificativi rivendicati da più di un nodo in questa sessione."""
+        with self._state_lock:
+            return self._conflicts_locked()
 
     def upsert_knx(self, device: KNXDevice) -> None:
         key = f"{device.ip_address}:{device.individual_address}"
@@ -148,6 +170,8 @@ class AppState:
             if existing:
                 host.first_seen = existing.first_seen
             self.ip_hosts[host.ip] = host
+            if host.mac:
+                self._ip_mac_claims.setdefault(host.ip, set()).add(host.mac.lower().replace("-", ":"))
         self._notify({"event": "host_found", "host": host.model_dump(mode="json")})
 
     def update_bus_health(self, health: BusHealth) -> None:
@@ -270,6 +294,7 @@ class AppState:
                 "knx_devices":     [k.model_dump(mode="json") for k in self.knx_devices.values()],
                 "ip_hosts":        [h.model_dump(mode="json") for h in self.ip_hosts.values()],
                 "sessions":        [s.model_dump(mode="json") for s in self.sessions.values()],
+                "address_conflicts": self._conflicts_locked(),
             }
 
     def restore_snapshot(self, snap: dict) -> None:
@@ -279,6 +304,11 @@ class AppState:
             self.bacnet_devices.clear()
             self.knx_devices.clear()
             self.ip_hosts.clear()
+            conflicts = snap.get("address_conflicts") or {}
+            self._bacnet_id_claims = {
+                int(k): set(v) for k, v in (conflicts.get("bacnet_ids") or {}).items() if str(k).isdigit()
+            }
+            self._ip_mac_claims = {k: set(v) for k, v in (conflicts.get("ip_macs") or {}).items()}
 
             # Configurazione sessione
             if snap.get("session_config"):
@@ -688,6 +718,8 @@ class AppState:
             self.bacnet_devices.clear()
             self.knx_devices.clear()
             self.ip_hosts.clear()
+            self._bacnet_id_claims.clear()
+            self._ip_mac_claims.clear()
             self.knx_telegrams.clear()
             # Lo storico delle scansioni appartiene al collaudo appena chiuso e
             # va azzerato come le altre collezioni; le sessioni ancora in corso

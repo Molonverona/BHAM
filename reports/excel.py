@@ -8,6 +8,8 @@ Fogli:
 - IP Hosts: Host di rete rilevati tramite sniffing ARP L2
 - Modbus Registers: Censimento registri scansionati (Smart Scan / Mappe BACS Help)
 - BACnet Objects: Esplorazione analitica oggetti (AI, AO, AV, BI, BO, BV, MSI, MSO)
+- Diagnosi Impianto: Rilievi automatici con prove e azioni consigliate
+- Prove di Collaudo: Esiti delle prove di accettazione, con impronta SHA-256
 - Report Info: Metadati di collaudo e sommario statistico
 """
 
@@ -21,8 +23,14 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from core.bacnet_objects import normalize_objects, parse_status_flags
+from core.acceptance import runs_for_report
 from core.config import settings
+from core.plant_doctor import diagnose
 from data.state import state
+from reports.common import (
+    RESULT_LABELS, SEVERITY_LABELS, cell_safe, format_services, register_fields, verdict_label,
+)
 
 
 # ── Palette Tipografica Industriale ──────────────────────────────────────────
@@ -55,7 +63,7 @@ def _write_sheet(
 
     # Righe di dati
     for r_idx, row in enumerate(rows, start=2):
-        ws.append(row)
+        ws.append([cell_safe(v) for v in row])
         if r_idx % 2 == 0:
             for cell in ws[r_idx]:
                 cell.fill = _ALT_FILL
@@ -169,7 +177,7 @@ def generate_excel(filepath: str) -> str:
     ]
     ip_rows = []
     for h in sorted(state.ip_hosts.values(), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
-        services_str = ", ".join(h.services) if getattr(h, "services", None) else ""
+        services_str = format_services(h.services)
         vendor_str = getattr(h, "vendor", "") or ""
         latency_str = round(h.response_time_ms, 2) if getattr(h, "response_time_ms", None) else ""
         source_str = getattr(h, "hostname_source", "") or ""
@@ -201,10 +209,10 @@ def generate_excel(filepath: str) -> str:
         if d.registers:
             for reg_addr, rdata in sorted(d.registers.items(), key=lambda x: str(x[0])):
                 if isinstance(rdata, dict):
-                    hex_val = rdata.get("hex", "")
-                    dec_val = rdata.get("int16", rdata.get("dec", ""))
-                    float_val = rdata.get("float32", "")
-                    desc = rdata.get("description", rdata.get("label", ""))
+                    reg = register_fields(rdata)
+                    reg_addr = reg["address"] if reg["address"] is not None else reg_addr
+                    hex_val, dec_val = reg["hex"], reg["int16"]
+                    float_val, desc = reg["float32"], reg["description"]
                 else:
                     hex_val = hex(rdata) if isinstance(rdata, int) else ""
                     dec_val = str(rdata)
@@ -230,14 +238,12 @@ def generate_excel(filepath: str) -> str:
     obj_rows = []
     for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
         if d.object_list:
-            for obj in d.object_list:
-                obj_id = obj.get("object_identifier") or obj.get("id", "")
-                obj_type = obj.get("object_type") or obj.get("type", "")
-                obj_name = obj.get("object_name") or obj.get("name", "")
-                pval = obj.get("present_value")
+            for obj in normalize_objects(d.object_list):
+                obj_id, obj_type, obj_name = obj["identifier"], obj["type"], obj["name"]
+                pval = obj["present_value"]
                 pval_str = str(pval) if pval is not None else ""
                 units = obj.get("units", "")
-                flags = str(obj.get("status_flags", ""))
+                flags = ", ".join(parse_status_flags(obj["status_flags"]))
                 obj_rows.append([
                     d.device_id,
                     d.vendor_name or "",
@@ -251,7 +257,30 @@ def generate_excel(filepath: str) -> str:
                 ])
     _write_sheet(wb, "BACnet Objects", obj_headers, obj_rows, _HDR_INDIGO)
 
-    # ── Sheet 8: Report Info / Metadata ──────────────────────────────────────
+    # ── Sheet 8: Diagnosi Impianto ───────────────────────────────────────────
+    diagnosis = diagnose()
+    _write_sheet(
+        wb, "Diagnosi Impianto",
+        ["Gravità", "Codice", "Rilievo", "Dettaglio", "Azione Consigliata", "Elementi Coinvolti"],
+        [[SEVERITY_LABELS[f["severity"]], f["code"], f["title"], f["detail"], f["action"],
+          "; ".join(f["entities"])] for f in diagnosis["findings"]],
+        _HDR_SLATE,
+    )
+
+    # ── Sheet 9: Prove di Collaudo ───────────────────────────────────────────
+    runs = runs_for_report()
+    _write_sheet(
+        wb, "Prove di Collaudo",
+        ["Piano", "Esito Piano", "Punto", "Riferimento", "Criterio", "Misurato", "Unità", "Esito",
+         "Obbligatoria", "Dettaglio", "Collaudatore", "Commessa", "Eseguita (UTC)", "SHA-256"],
+        [[run["plan_name"], verdict_label(run), r["label"], r["reference"], r["criterion"],
+          r["measured_text"], r["unit"], RESULT_LABELS[r["status"]], "Sì" if r["required"] else "No",
+          r["detail"], run["operator"], run["job_order"], run["finished_at"][:19].replace("T", " "), run["digest"]]
+         for run in runs for r in run["results"]],
+        _HDR_GREEN,
+    )
+
+    # ── Sheet 10: Report Info / Metadata ──────────────────────────────────────
     ws_meta = wb.create_sheet("Report Info")
     ws_meta.append(["Parametro", "Valore"])
     ws_meta["A1"].font = Font(bold=True, color="FFFFFF")
@@ -273,6 +302,9 @@ def generate_excel(filepath: str) -> str:
     ws_meta.append(["Host di Rete (ARP) censiti", len(ip_rows)])
     ws_meta.append(["Registri Modbus Mappati/Scansionati", len(reg_rows)])
     ws_meta.append(["Oggetti BACnet Censiti", len(obj_rows)])
+    ws_meta.append(["Indice Diagnosi Impianto",
+                    f"{diagnosis['score']}/100" if diagnosis["score"] is not None else "—"])
+    ws_meta.append(["Prove di Collaudo allegate", len(runs)])
 
     ws_meta.column_dimensions["A"].width = 35
     ws_meta.column_dimensions["B"].width = 50

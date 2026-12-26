@@ -26,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from api.commissioning import router as commissioning_router
 from api.routes import router
 from api.websockets import manager
 from core.config import settings
@@ -81,10 +82,23 @@ async def lifespan(app: FastAPI):
         details={"version": settings.app_version, "pid": os.getpid()},
     )
 
+    # Campagne trend troncate da un arresto brusco: i campioni sono su disco,
+    # va solo corretto lo stato.
+    from core.commissioning_store import store as commissioning_store
+    interrupted = commissioning_store.mark_interrupted()
+    if interrupted:
+        logger.warning("Registratore Trend: %d campagne interrotte da un arresto precedente", interrupted)
+
     yield
 
     # ── Shutdown ─────────────────────────────────────────────────────────────
     logger.info("BHAM shutting down …")
+    try:
+        from core.trend_recorder import trend_recorder
+        await trend_recorder.shutdown()
+        commissioning_store.close()
+    except Exception as exc:
+        logger.error("Chiusura del Registratore Trend non pulita: %s", exc)
     try:
         from scanners.base import abort_all
         aborted = abort_all()
@@ -179,6 +193,10 @@ TAGS_METADATA = [
         "description": "Importazione ed esportazione mappe registri e punti BACS Help compatibili in formato JSON.",
     },
     {
+        "name": "commissioning",
+        "description": "Centro Collaudo: diagnosi d'impianto, registratore trend su disco e prove di accettazione automatiche.",
+    },
+    {
         "name": "reports",
         "description": "Generazione e download dei verbali di as-built in formato Excel multi-foglio (openpyxl) e PDF vettoriale (ReportLab).",
     },
@@ -248,6 +266,7 @@ def create_app() -> FastAPI:
 
     # REST + WS routes
     app.include_router(router, prefix="/api/v1")
+    app.include_router(commissioning_router, prefix="/api/v1")
 
     # Serve frontend static files
     from core.paths import get_frontend_dir

@@ -16,8 +16,9 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from core.bacnet_objects import normalize_objects
 from core.config import settings
-from data.maps_manager import maps_manager
+from data.maps_manager import maps_manager, register_count
 from data.state import state
 
 
@@ -79,6 +80,8 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
                 "access": rw,
                 "description": e.description or dev_desc,
                 "niagara_reg": niag_reg,
+                "register_format": e.data_type,
+                "length": register_count(e.data_type),
             })
 
     # Punti da dispositivi scoperti senza mappa formale ma con registri
@@ -87,11 +90,14 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
             continue
         dev_label = f"{dev.vendor_name or 'Modbus'} {dev.product_name or ''} (ID {dev.slave_id})".strip()
         for reg_addr, reg_val in dev.registers.items():
-            try:
-                addr_int = int(str(reg_addr).replace("0x", ""), 16 if "0x" in str(reg_addr) else 10)
-            except ValueError:
-                addr_int = 0
             reg_dict = reg_val if isinstance(reg_val, dict) else {}
+            # Lo Smart Scan indicizza i registri come "reg_12": l'indirizzo vero
+            # sta nel campo `address`. Un indirizzo illeggibile esclude il punto,
+            # perché esportarlo a 0 collegherebbe lo SCADA al registro sbagliato.
+            try:
+                addr_int = int(str(reg_dict.get("address", reg_addr)), 0)
+            except ValueError:
+                continue
             tag_name = reg_dict.get("label") or reg_dict.get("name") or f"DEV{dev.slave_id}_REG{addr_int}"
             reg_type = str(reg_dict.get("type") or reg_dict.get("register_type") or "holding").lower()
             niag_reg, niag_type, rw = _normalize_reg_type(reg_type)
@@ -117,39 +123,22 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
     # 2. Raccoglie i punti BACnet
     for dev_id, bdev in state.bacnet_devices.items():
         dev_label = f"{bdev.vendor_name or 'BACnet'} {bdev.model_name or ''} ({dev_id})".strip()
-        for obj in bdev.object_list:
-            obj_id = str(obj.get("object-identifier") or obj.get("object_identifier") or "")
-            obj_name = str(obj.get("object-name") or obj.get("object_name") or obj_id)
-            obj_units = str(obj.get("units") or "")
-            obj_type = "ANALOG_INPUT"
-            rw = "RO"
-            if "analog-output" in obj_id or "analogOutput" in obj_id:
-                obj_type = "ANALOG_OUTPUT"
-                rw = "RW"
-            elif "binary-output" in obj_id or "binaryOutput" in obj_id:
-                obj_type = "BINARY_OUTPUT"
-                rw = "RW"
-            elif "binary-input" in obj_id or "binaryInput" in obj_id:
-                obj_type = "BINARY_INPUT"
-            elif "analog-value" in obj_id or "analogValue" in obj_id:
-                obj_type = "ANALOG_VALUE"
-                rw = "RW"
-            elif "binary-value" in obj_id or "binaryValue" in obj_id:
-                obj_type = "BINARY_VALUE"
-                rw = "RW"
-
+        for obj in normalize_objects(bdev.object_list):
+            if not obj["identifier"]:
+                continue
+            obj_type = obj["type"].upper().replace("-", "_")
             points.append({
-                "tag_name": obj_name.replace(" ", "_"),
+                "tag_name": obj["name"].replace(" ", "_"),
                 "protocol": "BACNET",
                 "device_id": str(dev_id),
                 "device_label": dev_label,
-                "address": obj_id,
+                "address": obj["identifier"],
                 "object_type": obj_type,
-                "data_type": "Boolean" if "BINARY" in obj_type else "Numeric",
+                "data_type": "Boolean" if obj_type.startswith("BINARY_") else "Numeric",
                 "scale": 1.0,
-                "unit": obj_units,
-                "access": rw,
-                "description": f"BACnet object {obj_id}",
+                "unit": obj["units"],
+                "access": "RW" if obj["commandable"] else "RO",
+                "description": f"BACnet object {obj['identifier']}",
                 "niagara_reg": obj_type,
             })
 
@@ -164,7 +153,7 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
                 p["tag_name"],
                 p["address"],
                 p["niagara_reg"],
-                1,
+                p.get("length", 1),
                 p["data_type"],
                 p["scale"],
                 p["unit"],

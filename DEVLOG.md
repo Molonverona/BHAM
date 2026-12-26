@@ -3,6 +3,12 @@
 > Registro cronologico delle sessioni di sviluppo.
 > File: `/home/giuliano/Documenti/BHAM/DEVLOG.md`
 
+## Sessione 35 – 2026-12-26 – VERSIONE 1.5.0 (CENTRO COLLAUDO & BACNET REALE)
+- **Centro Collaudo**: `core/plant_doctor.py`, `core/trend_recorder.py`, `core/acceptance.py`, archivio SQLite `core/commissioning_store.py`, API `api/commissioning.py`, interfaccia `frontend/js/commissioning.js`.
+- **BACnet reale**: client unico `scanners/bacnet_client.py`, verificato contro un dispositivo bacpypes3 su loopback.
+- Verbali, esportazioni e diff riallineati alla forma dei dati prodotta dagli scanner. Dettaglio in `CHANGELOG.md` e `AUDIT.md`.
+- Da fare in campo: BACnet su LAN di impianto, RS485 fisico.
+
 ## Sessione 34 – 2026-10-12 ✅ COMPLETE – HARDENING CROSS-PLATFORM WINDOWS/LINUX & AUTO-PROVISIONING PREREQUISITI (V1.1.0)
 **Hardening Cross-Platform Completo per Windows e Linux: Launcher Batch Nativo a Doppio Clic (`bham.bat`), Script di Bootstrap PowerShell (`scripts/bootstrap_windows.ps1`), Motore Unificato Requisiti di Sistema (`core/system_requirements.py`), Rilevamento e Download Autonomo Driver Npcap su Windows (`POST /api/v1/system/companions/download`), Integrazione `has_npcap` nel Privilege Report e Scheda Diagnostica Web UI.**
 
