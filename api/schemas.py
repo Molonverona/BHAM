@@ -273,12 +273,15 @@ class BACnetObjectItem(BaseModel):
     name: str = Field(..., description="Nome descrittivo dell'oggetto (Object Name)")
     present_value: str = Field(..., description="Valore attuale letto sul campo (Present Value)")
     units: str = Field("", description="Unità di misura ingegneristica (es. °C, bar, %)")
+    status_flags: list[str] = Field(default_factory=list, description="Status flags attivi (in-alarm, fault, overridden, out-of-service)")
 
 
 class BACnetObjectExplorerResponse(BaseModel):
     device_id: int = Field(..., description="Device Instance ID BACnet")
     address: Optional[str] = Field(None, description="Indirizzo di rete del dispositivo (IP:porta)")
     count: Optional[int] = Field(0, description="Numero di oggetti enumerati")
+    total_objects: Optional[int] = Field(None, description="Oggetti dichiarati dal dispositivo (può superare quelli letti)")
+    truncated: bool = Field(False, description="True se l'esplorazione si è fermata al tetto di oggetti")
     objects: list[BACnetObjectItem] = Field(default_factory=list, description="Elenco degli oggetti letti")
     error: Optional[str] = Field(None, description="Eventuale messaggio di errore se l'esplorazione è parziale o fallita")
 

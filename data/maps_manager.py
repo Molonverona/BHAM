@@ -23,6 +23,14 @@ class RegisterType(str, Enum):
     DISCRETE = "discrete"
 
 
+def register_count(data_type: str) -> int:
+    """Registri da 16 bit occupati da un tipo dati."""
+    text = (data_type or "").lower()
+    if "64" in text or text == "double":
+        return 4
+    return 2 if "32" in text or text.startswith("float") else 1
+
+
 @dataclass
 class MapEntry:
     """Singola definizione di registro / punto Modbus."""
@@ -33,6 +41,7 @@ class MapEntry:
     unit: str = ""
     scale: float = 1.0
     description: str = ""
+    data_type: str = "uint16"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -59,6 +68,9 @@ class MapEntry:
             unit=str(data.get("unit", "")),
             scale=float(data.get("scale", 1.0)),
             description=str(data.get("description", "")),
+            # I profili lo chiamano `format`: perderlo significava leggere come
+            # uint16 le grandezze float32 di ogni multimetro.
+            data_type=str(data.get("data_type") or data.get("format") or "uint16").lower(),
         )
 
 

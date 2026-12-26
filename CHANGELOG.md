@@ -3,6 +3,44 @@
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 Le note della sezione corrispondente alla versione vengono pubblicate automaticamente nella GitHub Release.
 
+## [1.5.0] – 2026-12-26
+
+Due filoni. Il primo è il nuovo **Centro Collaudo**: diagnosi d'impianto, registrazione trend su disco e prove di accettazione automatiche. Il secondo è una correzione di fondo: fino alla v1.3.0 **lettura e forzatura dei punti BACnet reali non hanno mai funzionato** e **i verbali Excel e PDF fallivano** appena l'inventario conteneva un host con servizi aperti. La suite non poteva accorgersene, perché quei percorsi erano provati solo sul simulatore.
+
+### Aggiunto
+- **Centro Collaudo** (pulsante in testata, API `/api/v1/commissioning/*`):
+  - **Diagnosi d'impianto (`core/plant_doctor.py`)**: 12 regole deterministiche sui dati già raccolti, senza trasmettere nulla. Device ID BACnet duplicati, conflitti IP, indirizzi KNX duplicati, PER e carico RS485, parametri seriali incoerenti sullo stesso bus, oltre 32 nodi per segmento, punti in fault/allarme/fuori servizio/forzati, host che espongono Modbus o BACnet ma non censiti, servizi con credenziali in chiaro, sonde immobili. Ogni rilievo riporta prove e azione consigliata.
+  - **Registratore Trend (`core/trend_recorder.py`)**: il campionamento vive nel demone e finisce su SQLite, quindi prosegue a browser chiuso. Fino a 64 punti Modbus/BACnet per campagna, soglie min/max, eventi sulle sole transizioni, perdita di comunicazione, cicli saltati conteggiati, esportazione CSV.
+  - **Prove di accettazione (`core/acceptance.py`)**: piani con criteri (leggibile, uguale con tolleranza, compreso tra, almeno, al massimo), bozza generata dall'inventario, esecuzione in sola lettura, esito sigillato con SHA-256 e annotato nel Registro Manovre. Le prove sul simulatore sono marcate come tali anche nei verbali.
+- **Verbali**: Excel passa a 10 fogli (`Diagnosi Impianto`, `Prove di Collaudo`); due nuove sezioni nel PDF.
+- **Modbus**: letture serializzate per bus/gateway e fuori dal loop degli eventi; gli strumenti rapidi non possono più sovrapporsi a una scansione sulla stessa porta.
+
+### Risolto (critico)
+- **Lettura, forzatura e rilascio BACnet reali fallivano sempre** con «Libreria bacpypes3 non installata»: il codice importava una funzione inesistente. Ora c'è un client unico, `scanners/bacnet_client.py`.
+- **Una forzatura rifiutata sarebbe stata registrata come riuscita**: bacpypes3 *restituisce* gli errori Error/Reject/Abort invece di sollevarli.
+- **Comando «off» che avrebbe scritto ON** su uscite binarie: `bool("inactive")` vale `True`.
+- **Report Excel e PDF in errore 500** con host che espongono servizi.
+- **Vendor e modello BACnet mai letti**, e Object Explorer legato a 127.0.0.1, quindi incapace di raggiungere un controllore in LAN.
+- **Esportazione tag SCADA inutilizzabile sui dati reali**: registri tutti all'indirizzo 0, oggetti BACnet senza nome e tutti esportati come `ANALOG_INPUT`.
+- **Iniezione HTML nel Live Log**: hostname e nomi oggetto letti dalla rete finivano nella pagina senza escape.
+
+### Risolto
+- Object Explorer: limite silenzioso di 150 oggetti, dispositivi senza segmentazione, «oggetto inesistente» contato come timeout.
+- Session Diff non vedeva la sostituzione di un oggetto BACnet.
+- Formato dei punti (`float32`, …) perso importando un profilo: tutto diventava `uint16`.
+- Gli input register sovrascrivevano gli holding register allo stesso indirizzo.
+- Device ID BACnet duplicati e conflitti IP venivano sovrascritti in silenzio.
+- Simulatore: il multimetro TCP rispondeva con i registri del chiller.
+- Testo del Live Log invisibile col tema chiaro; Impostazioni e Guida fuori schermo sui portatili.
+- L'arresto d'emergenza ferma anche le campagne trend.
+
+### Test
+- Suite da 179 a **211 test**. `tests/test_commissioning.py` parla con un **dispositivo bacpypes3 reale su loopback**: lettura, forzatura, rilascio, rifiuto, arricchimento, elenco oggetti.
+- CI: `opentelemetry-api` 1.46, dipendenza transitiva di FastAPI, emette un avviso di deprecazione che con `-W error` bloccava anche la v1.3.0. È escluso quel solo messaggio.
+
+### Resta da validare su impianto
+Il dispositivo BACnet di prova è su loopback: non copre router BBMD, broadcast su rete di impianto né controllori di altri costruttori. Restano da provare in campo anche trend e prove su **RS485** fisico.
+
 ## [1.3.0] – 2026-10-27
 
 Avanzamento di **tutte** le dipendenze alle versioni correnti, driver di protocollo compresi. In v1.2.5 erano stati lasciati pinnati proprio perché governano il comportamento sul filo: l'avanzamento ha confermato il rischio, portando a galla **tre rotture reali** che la suite di test non poteva vedere. Tutte risolte, e ora coperte da test che parlano con le librerie vere.

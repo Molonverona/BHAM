@@ -37,7 +37,8 @@ jobs:
 
       - name: Run Test Suite
         run: |
-          python -W error -m unittest discover -s tests -p "test_*.py"
+          # Unica eccezione: l'avviso che FastAPI stesso provoca importando opentelemetry >= 1.46.
+          python -W error -W "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning" -m unittest discover -s tests -p "test_*.py"
 
   launcher:
     name: Launcher auto-setup (${{ matrix.os }})

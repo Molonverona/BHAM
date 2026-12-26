@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from core.bacnet_objects import normalize_object
 from data.models import (
     DeviceDiffItem,
     DiffStatus,
@@ -301,9 +302,7 @@ def _compare_bacnet(
                 ))
             elif b_objs > 0:
                 def _obj_id(o: Any) -> str:
-                    if isinstance(o, dict):
-                        return str(o.get("object-identifier") or o.get("object_identifier") or "")
-                    return str(o)
+                    return normalize_object(o)["identifier"]
                 b_ids = set(_obj_id(o) for o in b_raw_objs if _obj_id(o))
                 t_ids = set(_obj_id(o) for o in t_raw_objs if _obj_id(o))
                 if b_ids != t_ids:

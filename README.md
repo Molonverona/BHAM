@@ -8,6 +8,10 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ## 🌟 Caratteristiche Principali
 
+- **✅ Centro Collaudo (v1.5.0)**:
+  - **Diagnosi d'impianto**: 12 regole sui dati già raccolti (Device ID duplicati, conflitti IP, parametri RS485 incoerenti, punti in avaria, host non censiti, servizi in chiaro), con prove e azione consigliata
+  - **Registratore Trend**: campionamento Modbus/BACnet nel demone e su disco, anche a browser chiuso, con soglie, eventi ed esportazione CSV
+  - **Prove di accettazione**: piani generati dall'inventario, esecuzione in sola lettura, esito sigillato SHA-256 e riportato nei verbali
 - **🗺️ Mappa Topologica Interattiva (Network Graph)**:
   - Visualizzazione ad albero e grafo SVG gerarchico delle reti d'impianto (Host BHAM ➔ Canali RS485 / Ethernet ➔ Dispositivi Modbus, BACnet, KNX, ARP)
   - Engine vettoriale reattivo con Pan & Zoom continuo (rotellina o pulsanti HUD), Fit-to-screen e switch di orientamento (Orizzontale / Verticale)
@@ -47,7 +51,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
   - Ispezione diagnostica in tempo reale delle tabelle router: **Broadcast Distribution Table (BDT)** e **Foreign Device Table (FDT)** con countdown TTL
   - Rappresentazione gerarchica dedicata dei router BBMD e dei dispositivi instradati nella Mappa Topologica
 - **📊 Reportistica Arricchita As-Built 2.0**:
-  - Cartella Excel multi-foglio a **8 fogli di lavoro** stilizzati: `Network Topology`, `Modbus Devices`, `BACnet Devices`, `KNX Devices`, `IP Hosts`, `Modbus Registers` (con valori Hex, Int16, Float32 IEEE), `BACnet Objects` (con Present Value e unità ingegneristiche) e `Report Info`
+  - Cartella Excel multi-foglio a **10 fogli di lavoro** stilizzati: `Network Topology`, `Modbus Devices`, `BACnet Devices`, `KNX Devices`, `IP Hosts`, `Modbus Registers` (con valori Hex, Int16, Float32 IEEE), `BACnet Objects` (con Present Value e unità ingegneristiche), `Diagnosi Impianto`, `Prove di Collaudo` e `Report Info`
   - Verbale PDF tecnico vettoriale a due passate con diagramma gerarchico topologico d'impianto ad albero e tabelle as-built complete
   - Esportazione grafica topologica vettoriale (.svg) ad alta definizione
   - Import/Export mappe punti compatibili BACS Help (`/api/v1/maps/*`)
@@ -55,7 +59,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
   - Architettura ergonomica a 2 colonne: Sidebar canali e diagnostica a sinistra (360px) + Workspace centrale con Switcher Vista Tabella/Topologia + Dock Diagnostico Inferiore a scomparsa per Live Console e RS485 Inspector
   - Dual Mode (Dark Mode ad alto contrasto per locali tecnici / Light Mode per visibilità sotto luce solare diretta)
   - Color-coding ergonomico per protocollo (Ciano=Modbus, Viola=BACnet, Arancione=KNX, Smeraldo=ARP, Ambra=Diagnostics)
-  - Internazionalizzazione completa (Italiano, Inglese, Spagnolo, **289 chiavi per lingua** con parità 100%) e Manuale Tecnico interattivo a bordo (F1, 22 capitoli)
+  - Internazionalizzazione completa (Italiano, Inglese, Spagnolo, parità 100% fra le lingue) e Manuale Tecnico interattivo a bordo (F1, 27 capitoli)
 - **📈 Live Watch List & Polling Registri (v1.0.0 Stable)**:
   - Monitoraggio continuo in tempo reale di registri Modbus (Holding/Input) a intervalli configurabili (500ms..5s)
   - Evidenziazione visiva reattiva dei delta con transizioni cromatiche e buzzer acustico hands-free (Web Audio API)
@@ -124,7 +128,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ---
 
-## 🚀 Installazione & Avvio (Windows e Linux) – v1.3.0
+## 🚀 Installazione & Avvio (Windows e Linux) – v1.5.0
 
 Un solo comando, identico su entrambi i sistemi. Il launcher `bham.py` legge `requirements.txt`,
 mostra l'elenco dei pacchetti mancanti, chiede conferma, crea il `.venv` isolato, installa tutto,
@@ -320,7 +324,7 @@ singola e multipla, scansione, Smart Register Scan, interlock Safe Mode, validit
 del PDF e riapertura dell'Excel prodotti, più un presidio sulle firme delle librerie.
 
 ```bash
-# Suite completa (179 test)
+# Suite completa (211 test)
 .venv/bin/python -m unittest discover -s tests -v
 
 # Solo i driver su librerie reali
@@ -342,9 +346,14 @@ Npcap. Dettaglio dei rilievi in [AUDIT.md](AUDIT.md).
 ```
 BHAM/
 ├── api/                  # Endpoint FastAPI (REST & WebSocket)
+│   ├── commissioning.py  # Centro Collaudo: diagnosi, trend, prove
 │   ├── routes.py         # Route HTTP + WebSocket
 │   └── websockets.py     # Gestore connessioni e broadcast queue
 ├── core/                 # Infrastruttura core
+│   ├── acceptance.py     # Piani di collaudo ed esecuzione delle prove
+│   ├── commissioning_store.py # Archivio SQLite di trend e prove
+│   ├── plant_doctor.py   # Regole di diagnosi d'impianto
+│   ├── trend_recorder.py # Registratore trend nel demone
 │   ├── config.py         # Impostazioni e variabili d'ambiente
 │   ├── hw_discovery.py   # Rilevamento seriale RS485 e NIC di sistema
 │   ├── logger.py         # Logger asincrono e log per-sessione
@@ -358,6 +367,7 @@ BHAM/
 │   ├── index.html        # Studio a 2 Colonne, Mappa Topologica SVG & Centro Impostazioni
 │   └── js/
 │       ├── app.js            # Controller UI, Motore Topologico SVG, WebSocket client, rendering tabelle
+│       ├── commissioning.js  # Interfaccia del Centro Collaudo
 │       ├── i18n.js           # Motore multilingua dinamico (IT, EN, ES - 202 chiavi)
 │       └── manual-content.js # Contenuti manuale tecnico integrato (F1)
 ├── reports/              # Motori di reportistica
@@ -365,6 +375,8 @@ BHAM/
 │   └── pdf.py            # Generatore PDF vettoriale a due passate (ReportLab)
 ├── scanners/             # Motori di scansione protocolli
 │   ├── base.py           # BaseScanner e registri di diagnostica/annullamento
+│   ├── bacnet_client.py  # Client BACnet unico per letture e forzature
+│   ├── point_reader.py   # Lettura uniforme di punti Modbus e BACnet
 │   ├── bacnet.py         # Scanner BACnet/IP con Who-Is, BAC0..BACF e Object Explorer
 │   ├── ip_sniffer.py     # Sniffer ARP/IP (scapy)
 │   ├── knx.py            # Scanner UDP KNXnet/IP multicast/broadcast

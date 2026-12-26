@@ -1,5 +1,5 @@
 # BHAM – BACS Help Auto Mapper
-## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.3.0)
+## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.5.0)
 
 ---
 
@@ -14,7 +14,7 @@ Consente l'inventario rapido, l'identificazione hardware, l'arricchimento dei re
 - **Diagnostica Telemetrica Bus Health (RS485)**
 - **Mappa Topologica d'Impianto Interattiva (Network Graph)**
 - **Intelligence & Session Diff ("Prima vs Dopo")** (Confronto deterministico baseline vs collaudo corrente)
-- **Reporting As-Built 2.0** (Cartella Excel a 8 fogli e PDF vettoriale con diagramma gerarchico)
+- **Reporting As-Built 2.0** (Cartella Excel a 10 fogli e PDF vettoriale con diagramma gerarchico)
 - **Live Watch List & Polling Registri** (Monitoraggio live registri critici, transizioni cromatiche e buzzer audio)
 - **RS485 Stress Test & Latency Benchmark** (Benchmark fisico, misurazione PER %, jitter e qualità linea)
 - **BMS/SCADA Multi-Vendor Tag Exporter** (Esportazione Tridium Niagara 4, Siemens Desigo CC, Schneider EcoStruxure, BACnet CSV)
@@ -24,7 +24,7 @@ Consente l'inventario rapido, l'identificazione hardware, l'arricchimento dei re
 - **Backend:** Python 3.12, FastAPI, WebSocket streaming a bassa latenza, protocolli nativi asincroni (`pymodbus`, `bacpypes3`, `scapy`).
 - **Frontend:** Field Engineer Studio v4.2 in Vanilla JS ad alte prestazioni senza dipendenze esterne: architettura a 2 colonne (Sidebar Canali 360px + Workspace centrale con Switcher Vista Tabella/Topologia + Dock Diagnostico a scomparsa).
 - **Mappa Topologica SVG:** Engine vettoriale nativo con calcolo gerarchico, Pan & Zoom continuo, fit-to-screen, orientamento H/V ed esportazione vettoriale .svg.
-- **Reporting:** Generazione istantanea di verbali in formato **PDF Vettoriale a due passate (ReportLab)** e **Fogli Excel (openpyxl)** a 8 fogli di lavoro con metadati, as-built registri e oggetti.
+- **Reporting:** Generazione istantanea di verbali in formato **PDF Vettoriale a due passate (ReportLab)** e **Fogli Excel (openpyxl)** a 10 fogli di lavoro con metadati, as-built registri e oggetti.
 - **Internazionalizzazione (i18n):** Supporto completo e reattivo per **Italiano**, **Inglese** e **Spagnolo** (232 chiavi per lingua con parità al 100%).
 - **Launcher Cross-Platform & Accesso Remoto:** Auto-apertura del browser all'avvio e piena accessibilità da altri dispositivi in rete locale (es. Raspberry Pi su `http://192.168.x.x:8765`).
 
@@ -221,7 +221,7 @@ La suite BHAM include un set completo di API RESTful e un canale WebSocket per l
 | `GET` | `/api/v1/maps/export` | Mappe | Esportazione consolidata delle mappe registri caricate |
 | `GET` | `/api/v1/maps/{slave_id}` | Mappe | Ritorna l'elenco dei punti mappati per lo slave specificato |
 | `GET` | `/api/v1/report/pdf` | Report | Generazione e download verbale collaudo in PDF vettoriale |
-| `GET` | `/api/v1/report/excel` | Report | Generazione e download cartella as-built in formato Excel a 8 fogli |
+| `GET` | `/api/v1/report/excel` | Report | Generazione e download cartella as-built in formato Excel a 10 fogli |
 | `WS` | `/api/v1/ws` | Live Stream | Telemetria real-time (progressi scan, dispositivi, bus health, log) |
 
 ---
@@ -716,7 +716,7 @@ La correzione sceglie il tipo di dato dal **function code** richiesto, che è l'
 - **Presidio sulle firme:** se una libreria rinomina un parametro, la cosa viene intercettata dalla verifica automatica invece che in cantiere.
 
 ```bash
-# Suite completa (179 test)
+# Suite completa (211 test)
 .venv/bin/python -m unittest discover -s tests -v
 
 # Solo i driver su librerie reali
@@ -735,3 +735,47 @@ I test dialogano con un server Modbus **TCP**: coprono la forma delle chiamate, 
 - la cattura di pacchetti con Npcap.
 
 Queste restano verifiche da fare **con strumentazione in linea**, su un impianto o un banco di prova: nessuna automazione può sostituirle. Il dettaglio dei rilievi è in `AUDIT.md`.
+
+---
+
+## 27. Centro Collaudo: Diagnosi, Trend & Prove di Accettazione (v1.5.0)
+
+Si apre dal pulsante **Centro Collaudo** in testata. Nessuna delle tre funzioni scrive sui dispositivi: non serve sbloccare il Safe Mode.
+
+### 27.1 Diagnosi d'impianto
+
+Rilegge i dati già raccolti dalle scansioni, senza trasmettere nulla, e restituisce un punteggio su 100 con i rilievi in ordine di gravità. Ogni rilievo indica gli elementi coinvolti e cosa fare.
+
+- **Critico:** Device ID BACnet duplicati, conflitti IP, indirizzi KNX duplicati, parametri seriali diversi sullo stesso bus.
+- **Attenzione:** troppi nodi sul segmento, dispositivi lenti, host Modbus/BACnet non censiti, servizi con credenziali in chiaro.
+- **Nota:** dispositivi ancora da collaudare.
+
+La diagnosi vede solo ciò che è stato scansionato: un impianto censito a metà può avere un punteggio alto. Eseguire prima le scansioni, lo Smart Scan dei registri e l'Object Explorer BACnet.
+
+### 27.2 Registratore Trend
+
+1. **Nuova registrazione**, poi selezionare i punti (massimo 64).
+2. Scegliere intervallo e durata. *Min* e *Max* sono soglie d'allarme facoltative.
+3. **Avvia registrazione.** Il campionamento prosegue nel demone anche a browser chiuso; il computer che esegue BHAM deve però restare acceso e non andare in sospensione.
+
+Nel grafico una lettura fallita **interrompe la linea**. Dopo tre letture fallite consecutive viene segnalata la perdita di comunicazione. Una registrazione su RS485 occupa la porta seriale: le scansioni sulla stessa porta vengono rifiutate finché non la si arresta.
+
+A differenza della Watch List (§ 20), che campiona dal browser, qui i dati restano in archivio e si esportano in CSV.
+
+### 27.3 Prove di accettazione
+
+1. **Crea piano dall'inventario:** genera una verifica per ogni punto. I limiti proposti sono solo di *plausibilità* (es. −30…120 °C): vanno **sostituiti con quelli di progetto**.
+2. Togliere la spunta *Obbligatoria* alle verifiche che, se negative, devono produrre una riserva e non una bocciatura.
+3. Indicare collaudatore e commessa, quindi **Esegui prove**.
+
+| Esito | Significato |
+|---|---|
+| Superato | Tutte le verifiche sono positive |
+| Con riserva | Sono negative solo verifiche non obbligatorie |
+| Non superato | Almeno una verifica obbligatoria è fuori limite o non leggibile |
+
+L'esito è sigillato con SHA-256, annotato nel Registro Manovre e riportato nei verbali PDF ed Excel. L'impronta rivela modifiche accidentali o manuali all'archivio; non è una firma digitale. Le prove eseguite sul simulatore sono marcate **SIMULAZIONE**.
+
+### 27.4 BACnet: cosa cambia rispetto alla 1.3.0
+
+Lettura, forzatura e rilascio dei punti BACnet reali ora funzionano: nelle versioni precedenti fallivano sempre. Sono stati provati contro un dispositivo BACnet in locale, **non** ancora su controllori di altri costruttori. Prima di usare le forzature su un impianto in marcia, provarle su un punto non critico e verificare l'effetto sul campo.

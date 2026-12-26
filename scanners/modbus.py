@@ -726,7 +726,8 @@ def _smart_register_scan_sync(
         with state._state_lock:
             for dev in state.modbus_devices.values():
                 if dev.slave_id == slave_id:
-                    dev.registers = {f"reg_{r['address']}": r for r in found_registers}
+                    dev.registers = {("reg_" if r["type"] == "holding" else "input_") + str(r["address"]): r
+                                     for r in found_registers}
                     break
 
         return {

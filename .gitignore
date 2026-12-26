@@ -55,3 +55,6 @@ htmlcov/
 *~
 .DS_Store
 Thumbs.db
+
+# Archivio del Centro Collaudo (modalità portabile / sorgenti)
+data/collaudo.db*

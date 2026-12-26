@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import math
 import random
+import struct
 import time
 from typing import Any, Optional, Union
 
@@ -36,6 +37,10 @@ from data.models import (
 from data.state import state
 
 log = logger.getChild("simulator")
+
+
+#: Endpoint del power meter Modbus TCP virtuale.
+POWER_METER_IP = "192.168.1.50"
 
 
 class PlantSimulator:
@@ -184,10 +189,10 @@ class PlantSimulator:
         chiller_regs = [
             {"address": 0, "type": "holding", "raw_dec": 1, "raw_hex": "0x0001", "label": "Chiller Unit Status"},
             {"address": 1, "type": "holding", "raw_dec": 0, "raw_hex": "0x0000", "label": "Active Alarm Code"},
-            {"address": 2, "type": "holding", "raw_dec": 72, "raw_hex": "0x0048", "label": "Temp Mandata Evap (°C/10)"},
-            {"address": 3, "type": "holding", "raw_dec": 121, "raw_hex": "0x0079", "label": "Temp Ritorno Evap (°C/10)"},
-            {"address": 4, "type": "holding", "raw_dec": 70, "raw_hex": "0x0046", "label": "Setpoint Mandata (°C/10)"},
-            {"address": 5, "type": "holding", "raw_dec": 145, "raw_hex": "0x0091", "label": "Pressione R410A (bar/10)"},
+            {"address": 2, "type": "holding", "raw_dec": 72, "raw_hex": "0x0048", "label": "Temp Mandata Evap", "unit": "°C", "scale": 0.1},
+            {"address": 3, "type": "holding", "raw_dec": 121, "raw_hex": "0x0079", "label": "Temp Ritorno Evap", "unit": "°C", "scale": 0.1},
+            {"address": 4, "type": "holding", "raw_dec": 70, "raw_hex": "0x0046", "label": "Setpoint Mandata", "unit": "°C", "scale": 0.1},
+            {"address": 5, "type": "holding", "raw_dec": 145, "raw_hex": "0x0091", "label": "Pressione R410A", "unit": "bar", "scale": 0.1},
         ]
         chiller = ModbusDevice(
             protocol=Protocol.MODBUS_RTU,
@@ -200,10 +205,10 @@ class PlantSimulator:
 
         pump_regs = [
             {"address": 0, "type": "holding", "raw_dec": 1, "raw_hex": "0x0001", "label": "Pump Run State"},
-            {"address": 1, "type": "holding", "raw_dec": 425, "raw_hex": "0x01A9", "label": "Frequenza Inverter (Hz/10)"},
-            {"address": 2, "type": "holding", "raw_dec": 28, "raw_hex": "0x001C", "label": "Pressione Differenziale (bar/10)"},
-            {"address": 3, "type": "holding", "raw_dec": 453, "raw_hex": "0x01C5", "label": "Portata Idraulica (m3h/10)"},
-            {"address": 4, "type": "holding", "raw_dec": 35, "raw_hex": "0x0023", "label": "Potenza Assorbita (kW/10)"},
+            {"address": 1, "type": "holding", "raw_dec": 425, "raw_hex": "0x01A9", "label": "Frequenza Inverter", "unit": "Hz", "scale": 0.1},
+            {"address": 2, "type": "holding", "raw_dec": 28, "raw_hex": "0x001C", "label": "Pressione Differenziale", "unit": "bar", "scale": 0.1},
+            {"address": 3, "type": "holding", "raw_dec": 453, "raw_hex": "0x01C5", "label": "Portata Idraulica", "unit": "m³/h", "scale": 0.1},
+            {"address": 4, "type": "holding", "raw_dec": 35, "raw_hex": "0x0023", "label": "Potenza Assorbita", "unit": "kW", "scale": 0.1},
         ]
         pump = ModbusDevice(
             protocol=Protocol.MODBUS_RTU,
@@ -216,15 +221,15 @@ class PlantSimulator:
 
         # 2. Modbus TCP Power Meter
         pm_regs = [
-            {"address": 0, "type": "holding", "raw_dec": 0x4366, "raw_hex": "0x4366", "float32": 230.5, "label": "Voltage L1-N"},
-            {"address": 2, "type": "holding", "raw_dec": 0x4234, "raw_hex": "0x4234", "float32": 45.2, "label": "Current L1"},
-            {"address": 4, "type": "holding", "raw_dec": 0x426A, "raw_hex": "0x426A", "float32": 58.7, "label": "Total Active Power kW"},
-            {"address": 6, "type": "holding", "raw_dec": 0x480B, "raw_hex": "0x480B", "float32": 142850.0, "label": "Total Active Energy kWh"},
+            {"address": 0, "type": "holding", "raw_dec": 0x4366, "raw_hex": "0x4366", "float32": 230.5, "data_type": "float32", "label": "Voltage L1-N", "unit": "V"},
+            {"address": 2, "type": "holding", "raw_dec": 0x4234, "raw_hex": "0x4234", "float32": 45.2, "data_type": "float32", "label": "Current L1", "unit": "A"},
+            {"address": 4, "type": "holding", "raw_dec": 0x426A, "raw_hex": "0x426A", "float32": 58.7, "data_type": "float32", "label": "Total Active Power kW", "unit": "kW"},
+            {"address": 6, "type": "holding", "raw_dec": 0x480B, "raw_hex": "0x480B", "float32": 142850.0, "data_type": "float32", "label": "Total Active Energy kWh", "unit": "kWh"},
         ]
         pm = ModbusDevice(
             protocol=Protocol.MODBUS_TCP,
             slave_id=1,
-            ip="192.168.1.50",
+            ip=POWER_METER_IP,
             tcp_port=502,
             tags=["virtual", "power_meter", "Schneider Electric PM5350 Power Meter"],
             registers={str(r["address"]): r for r in pm_regs},
@@ -419,6 +424,8 @@ class PlantSimulator:
                 # Oscillazione potenza meter (58kW ± 1.5kW)
                 power_kw = round(58.7 + 1.2 * math.sin(step * 0.2) + random.uniform(-0.3, 0.3), 1)
                 pm = state.modbus_devices.get("192.168.1.50-1")
+                msw, lsw = struct.unpack(">HH", struct.pack(">f", power_kw))
+                self._modbus_registers[3].update({4: msw, 5: lsw})
                 if pm:
                     if "4" in pm.registers:
                         pm.registers["4"]["float32"] = power_kw
@@ -491,6 +498,14 @@ class PlantSimulator:
                 log.debug("Errore nel loop di simulazione: %s", e)
 
     # ── Simulation Accessors for Field Tools ──────────────────────────────────
+
+    def resolve_slave(self, slave_id: int, ip: Optional[str] = None) -> int:
+        """
+        Slave della memoria simulata corrispondente all'endpoint richiesto. Il
+        power meter TCP risponde allo Unit ID 1 come il chiller RTU: senza
+        distinguere l'endpoint, leggerlo restituiva i registri del chiller.
+        """
+        return 3 if ip == POWER_METER_IP and slave_id == 1 else slave_id
 
     def read_modbus_register(self, slave_id: int, address: int) -> int:
         slave_map = self._modbus_registers.get(slave_id, {})

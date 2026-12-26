@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BHAM – BACS Help Auto Mapper v1.3.0</title>
-  <link rel="stylesheet" href="css/main.css?v=1.3.0" />
+  <title>BHAM – BACS Help Auto Mapper v1.5.0</title>
+  <link rel="stylesheet" href="css/main.css?v=1.5.0" />
 </head>
 <body>
 
@@ -49,6 +49,13 @@
 
     <!-- Right Utilities (Console, Watch List, Mobile QR, Audio, Impostazioni e Guida) -->
     <div class="bham-header-right">
+      <!-- Centro Collaudo: diagnosi, trend, prove -->
+      <button id="btn-commissioning" onclick="CommissioningCenter.open()" class="bham-header-btn" data-i18n-title="cc_subtitle" title="Diagnosi d'impianto, registratore trend e prove di accettazione">
+        <svg class="bham-svg-sm" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+        <span data-i18n="cc_title">Centro Collaudo</span>
+        <span id="commissioning-badge" class="bham-header-badge hidden">0</span>
+      </button>
+
       <!-- Live Watch List -->
       <button id="btn-open-watchlist" onclick="openWatchListModal()" class="bham-header-btn" title="Sorveglianza continua e polling registri live">
         <svg class="bham-svg-sm" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
@@ -3344,6 +3351,27 @@
     </div>
   </div>
 
+  <!-- MODAL: CENTRO COLLAUDO -->
+  <div id="modal-commissioning" class="bham-overlay hidden">
+    <div class="bham-modal cc-modal" role="dialog" aria-modal="true" aria-labelledby="cc-title">
+      <div class="cc-titlebar">
+        <div>
+          <h3 id="cc-title" class="bham-modal-title" style="margin:0" data-i18n="cc_title">Centro Collaudo</h3>
+          <p data-i18n="cc_subtitle">Diagnosi d'impianto, registratore trend e prove di accettazione</p>
+        </div>
+        <button onclick="CommissioningCenter.close()" class="bham-header-btn" aria-label="Chiudi">✕</button>
+      </div>
+      <div class="cc-tabs" role="tablist">
+        <button id="cc-tab-diagnosis" role="tab" onclick="CommissioningCenter.show('diagnosis')" data-i18n="cc_tab_diagnosis">Diagnosi</button>
+        <button id="cc-tab-trends" role="tab" onclick="CommissioningCenter.show('trends')" data-i18n="cc_tab_trends">Registratore Trend</button>
+        <button id="cc-tab-plans" role="tab" onclick="CommissioningCenter.show('plans')" data-i18n="cc_tab_plans">Prove di accettazione</button>
+      </div>
+      <div id="cc-panel-diagnosis" class="cc-panel" role="tabpanel"></div>
+      <div id="cc-panel-trends" class="cc-panel cc-split hidden" role="tabpanel"><div id="cc-trend-list" class="cc-side"></div><div id="cc-trend-main"></div></div>
+      <div id="cc-panel-plans" class="cc-panel cc-split hidden" role="tabpanel"><div id="cc-plan-list" class="cc-side"></div><div id="cc-plan-main"></div></div>
+    </div>
+  </div>
+
   <!-- ════════════════════════════════════════════════════════════════════════
        MODAL: COMMISSIONING STATUS QUICK EDIT
        ════════════════════════════════════════════════════════════════════════ -->
@@ -3399,8 +3427,9 @@
 
 
   <!-- Scripts: Relative paths for 100% reliable local & server loading -->
-  <script src="js/i18n.js?v=1.3.0"></script>
-  <script src="js/manual-content.js?v=1.3.0"></script>
-  <script src="js/app.js?v=1.3.0"></script>
+  <script src="js/i18n.js?v=1.5.0"></script>
+  <script src="js/manual-content.js?v=1.5.0"></script>
+  <script src="js/app.js?v=1.5.0"></script>
+  <script src="js/commissioning.js?v=1.5.0"></script>
 </body>
 </html>

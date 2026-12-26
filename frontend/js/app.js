@@ -424,6 +424,10 @@ function handleEvent(msg) {
     case "state_cleared":
       clearAllTables();
       break;
+    case "trend_event":
+    case "trend_finished":
+      if (window.CommissioningCenter) CommissioningCenter.onEvent(msg);
+      break;
   }
 }
 
@@ -1137,7 +1141,7 @@ function log(rawMsg, level = "INFO", logger = "") {
 
   // Syntax highlighting for technical bracket tags
   let lineHtml = `<span class="log-ts">[${ts}]</span> ` +
-    clean
+    escapeHtml(clean)   // hostname, banner e nomi oggetto arrivano dalla rete
       .replace(/\[NET\]/g, `<span class="log-net">[NET]</span>`)
       .replace(/\[MODBUS\]/g, `<span class="log-modbus">[MODBUS]</span>`)
       .replace(/\[BACNET\]/g, `<span class="log-bacnet">[BACNET]</span>`)

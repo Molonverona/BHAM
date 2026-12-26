@@ -1717,7 +1717,9 @@ class TestEnterpriseV08Routes(unittest.TestCase):
 
 class TestBACSFieldMasterV13(unittest.TestCase):
     def setUp(self):
+        from data.maps_manager import maps_manager
         state.clear()
+        maps_manager.clear()  # le mappe importate da altri test cambierebbero i tag esportati
 
     def test_qr_svg_generation(self):
         from core.qr_svg import generate_qr_svg

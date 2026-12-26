@@ -259,6 +259,7 @@ class BACnetScanner(BaseScanner):
                             address = str(iam_apdu.pduSource)
                             vendor_id = int(getattr(iam_apdu, "vendorID", 0)) or None
                             if dev_id in found:
+                                state.record_bacnet_id_claim(dev_id, address)
                                 continue
                             device = BACnetDevice(
                                 device_id=dev_id,
@@ -340,6 +341,7 @@ class BACnetScanner(BaseScanner):
                             address = str(iam_apdu.pduSource)
                             vendor_id = int(getattr(iam_apdu, "vendorID", 0)) or None
                             if dev_id in found:
+                                state.record_bacnet_id_claim(dev_id, address)
                                 continue
                             device = BACnetDevice(
                                 device_id=dev_id,
@@ -370,30 +372,14 @@ class BACnetScanner(BaseScanner):
         if not devices:
             return
 
-        # Crea una singola Application per tutte le letture (riuso, non 10 bind concorrenti)
-        try:
-            from bacpypes3.app import Application
-            from bacpypes3.local.device import DeviceObject
-            from bacpypes3.primitivedata import ObjectIdentifier
-
-            local_device = DeviceObject(
-                objectIdentifier=ObjectIdentifier("device,9998"),
-                objectName="BHAM-enricher",
-                vendorIdentifier=999,
-            )
-            app = Application(local_device)
-        except Exception as exc:
-            self._log.warning("Cannot create BACnet app for property enrichment: %s", exc)
-            return
-
         sem = asyncio.Semaphore(BATCH_SIZE)
         total = len(devices)
 
-        async def _enrich_one(idx: int, device: BACnetDevice) -> None:
+        async def _enrich_one(idx: int, device: BACnetDevice, client) -> None:
             async with sem:
                 if self.is_aborted():
                     return
-                await self._read_device_properties(device, app)
+                await self._read_device_properties(device, client)
                 state.upsert_bacnet(device)  # push enriched data
                 pct = (idx + 1) / total * 100
                 state.update_session(
@@ -402,68 +388,179 @@ class BACnetScanner(BaseScanner):
                     found_devices=total,
                 )
 
-        tasks = [
-            asyncio.create_task(_enrich_one(i, d))
-            for i, d in enumerate(devices.values())
-        ]
-        await asyncio.gather(*tasks, return_exceptions=True)
-
+        # Una sola istanza dello stack per tutte le letture (non N bind concorrenti)
         try:
-            _safe_close(app)
-        except Exception:
-            pass
+            from scanners.bacnet_client import bacnet_client
 
-    async def _read_device_properties(self, device: BACnetDevice, app) -> None:
-        """
-        Read diagnostic properties from a single BACnet device.
-        Uses a shared Application passed from _enrich_devices.
-        Errors on individual properties are silently swallowed.
-        """
-        log = self._log.getChild("read_prop")
-        try:
-            from bacpypes3.pdu import Address
-            from bacpypes3.apdu import ReadPropertyRequest, ReadPropertyACK
-            from bacpypes3.primitivedata import ObjectIdentifier, CharacterString
-            from bacpypes3.basetypes import PropertyIdentifier
-
-            target = Address(device.address)
-            obj_id = ObjectIdentifier(f"device,{device.device_id}")
-
-            prop_map = {
-                "vendor-identifier":              "vendor_id",
-                "vendor-name":                    "vendor_name",
-                "model-name":                     "model_name",
-                "firmware-revision":              "firmware_revision",
-                "application-software-version":   "application_software_version",
-            }
-
-            for prop_name, attr in prop_map.items():
-                try:
-                    request = ReadPropertyRequest(
-                        objectIdentifier=obj_id,
-                        propertyIdentifier=PropertyIdentifier(prop_name),
-                    )
-                    request.pduDestination = target
-                    response = await asyncio.wait_for(
-                        app.request(request, target),
-                        timeout=READ_PROP_TIMEOUT,
-                    )
-                    if isinstance(response, ReadPropertyACK):
-                        val = response.propertyValue.cast_out(CharacterString)
-                        setattr(device, attr, str(val))
-                        log.debug("  device=%d %s=%s", device.device_id, prop_name, val)
-                except asyncio.TimeoutError:
-                    log.debug("  Timeout reading %s from device %d", prop_name, device.device_id)
-                except Exception as exc:
-                    log.debug("  Error reading %s from device %d: %s", prop_name, device.device_id, exc)
-
+            first = next(iter(devices.values()))
+            async with bacnet_client(first.address) as client:
+                await asyncio.gather(
+                    *(_enrich_one(i, d, client) for i, d in enumerate(devices.values())),
+                    return_exceptions=True,
+                )
         except Exception as exc:
-            log.warning("Property read failed for device %d: %s", device.device_id, exc)
+            self._log.warning("Arricchimento metadati BACnet non riuscito: %s", exc)
+
+    async def _read_device_properties(self, device: BACnetDevice, client) -> None:
+        """
+        Legge le proprietà diagnostiche del Device Object. Una proprietà non
+        supportata non ferma le altre; un dispositivo muto sì, per non pagare
+        un timeout per ciascuna.
+        """
+        from scanners.bacnet_client import BACnetError, BACnetTimeout
+
+        log = self._log.getChild("read_prop")
+        prop_map = {
+            _PROP_VENDOR_ID:   "vendor_id",
+            _PROP_VENDOR_NAME: "vendor_name",
+            _PROP_MODEL_NAME:  "model_name",
+            _PROP_FW_REV:      "firmware_revision",
+            _PROP_SW_VER:      "application_software_version",
+        }
+        for prop_name, attr in prop_map.items():
+            try:
+                val = await client.read(
+                    device.address, "device", device.device_id, prop_name,
+                    timeout=READ_PROP_TIMEOUT,
+                )
+                if val is not None:
+                    setattr(device, attr, int(val) if attr == "vendor_id" else str(val))
+            except BACnetTimeout:
+                log.warning("Device %d (%s) non risponde alla lettura proprietà",
+                            device.device_id, device.address)
+                return
+            except (BACnetError, ValueError) as exc:
+                log.debug("  %s non disponibile su device %d: %s", prop_name, device.device_id, exc)
 
 
 # =========================================================================
 # Object Explorer – Interactive Object List Discovery & Inspection
 # =========================================================================
+
+#: Tetto agli oggetti letti in una singola esplorazione.
+MAX_EXPLORED_OBJECTS = 500
+
+_UNIT_LABELS = {
+    "degrees-celsius": "°C",
+    "degrees-fahrenheit": "°F",
+    "percent": "%",
+    "percent-relative-humidity": "%RH",
+    "parts-per-million": "ppm",
+    "pascals": "Pa",
+    "kilopascals": "kPa",
+    "bars": "bar",
+    "volts": "V",
+    "amperes": "A",
+    "kilowatt-hours": "kWh",
+    "kilowatts": "kW",
+    "watts": "W",
+    "liters-per-second": "l/s",
+    "cubic-meters-per-hour": "m³/h",
+    "hertz": "Hz",
+    "revolutions-per-minute": "rpm",
+    "no-units": "",
+}
+
+
+def unit_label(units: Any) -> str:
+    """Unità ingegneristica leggibile da un EngineeringUnits BACnet."""
+    text = str(units) if units is not None else ""
+    return _UNIT_LABELS.get(text.lower(), text)
+
+
+async def _list_objects(client, address: str, device_id: int, timeout: float) -> tuple[list[Any], bool]:
+    """
+    Elenco degli oggetti del dispositivo; il secondo valore dice se è completo.
+
+    I controllori privi di segmentazione rispondono Abort alla lettura integrale
+    di object-list appena l'elenco supera una APDU: in quel caso si legge
+    l'array elemento per elemento, partendo dalla lunghezza all'indice 0.
+    """
+    from scanners.bacnet_client import BACnetError, BACnetTimeout
+
+    try:
+        val = await client.read(address, "device", device_id, _PROP_OBJ_LIST, timeout=timeout)
+        if val:
+            return list(val), True
+    except BACnetTimeout:
+        raise
+    except BACnetError as exc:
+        logger.debug("object-list non leggibile in blocco su device %d: %s", device_id, exc)
+
+    try:
+        count = int(await client.read(address, "device", device_id, _PROP_OBJ_LIST, index=0, timeout=timeout))
+        items = []
+        for idx in range(1, count + 1):
+            # Oltre il tetto conta solo il numero, non il contenuto.
+            if idx > MAX_EXPLORED_OBJECTS:
+                items.append(None)
+                continue
+            items.append(await client.read(
+                address, "device", device_id, _PROP_OBJ_LIST, index=idx, timeout=timeout))
+        if items:
+            return items, True
+    except (BACnetError, TypeError, ValueError) as exc:
+        logger.debug("object-list non leggibile per indice su device %d: %s", device_id, exc)
+
+    # Ultima risorsa: sondaggio delle istanze più comuni.
+    return [
+        (kind, inst)
+        for kind in ("analog-input", "analog-output", "analog-value",
+                     "binary-input", "binary-output", "binary-value")
+        for inst in range(0, 6)
+    ], False
+
+
+async def _read_objects(client, address: str, identifiers: list[Any], probing: bool) -> list[dict[str, Any]]:
+    """Legge nome, valore, unità e status flags degli oggetti indicati."""
+    from core.bacnet_objects import parse_status_flags, split_identifier
+    from scanners.bacnet_client import BACnetError, BACnetTimeout
+
+    objects: list[dict[str, Any]] = []
+    silent = 0
+    for item in identifiers:
+        obj_type, instance = split_identifier(
+            item if isinstance(item, (tuple, list)) else str(item))
+        if not obj_type or instance is None or obj_type == "device":
+            continue
+        if silent >= 2:
+            logger.warning("%s ha smesso di rispondere: esplorazione interrotta", address)
+            break
+
+        values: dict[str, Any] = {}
+        props = ["object-name", "present-value", "status-flags"]
+        if "analog" in obj_type or "accumulator" in obj_type:
+            props.append("units")
+        timed_out = False
+        for prop in props:
+            try:
+                values[prop] = await client.read(address, obj_type, instance, prop, timeout=1.0)
+            except BACnetTimeout:
+                timed_out = True
+                break
+            except BACnetError:
+                # Proprietà assente: normale per molti tipi di oggetto.
+                if probing and prop == "object-name":
+                    break
+            except Exception as exc:
+                logger.debug("Oggetto %s:%s, %s: %s", obj_type, instance, prop, exc)
+        # Contano solo i silenzi: un "unknown-object" è una risposta.
+        silent = silent + 1 if timed_out else 0
+        if not values and (probing or timed_out):
+            continue
+
+        pval = values.get("present-value")
+        objects.append({
+            "identifier": f"{obj_type}:{instance}",
+            "type": obj_type,
+            "instance": instance,
+            "name": str(values.get("object-name") or f"{obj_type}_{instance}"),
+            "present_value": str(pval) if pval is not None else "—",
+            "units": unit_label(values.get("units")),
+            "status_flags": parse_status_flags(values.get("status-flags")),
+        })
+    return objects
+
 
 async def explore_bacnet_objects(
     device_id: int,
@@ -483,167 +580,30 @@ async def explore_bacnet_objects(
             "objects": dev.object_list if dev else [],
         }
 
-    try:
-        from bacpypes3.ipv4.app import NormalApplication
-        from bacpypes3.pdu import IPv4Address, Address
-        from bacpypes3.local.device import DeviceObject
-        from bacpypes3.primitivedata import ObjectIdentifier, CharacterString
-        from bacpypes3.basetypes import PropertyIdentifier
+    from scanners.bacnet_client import bacnet_client
 
-        local_device = DeviceObject(
-            objectIdentifier=ObjectIdentifier(f"device,9995"),
-            objectName="BHAM-obj-explorer",
-            vendorIdentifier=999,
-        )
-        bind_addr = IPv4Address("127.0.0.1/24:0")
-        app = NormalApplication(local_device, bind_addr)
-        if hasattr(app.normal.server, "_transport_tasks") and app.normal.server._transport_tasks:
-            await asyncio.gather(*app.normal.server._transport_tasks)
+    try:
+        async with bacnet_client(target_addr_str) as client:
+            identifiers, complete = await _list_objects(client, target_addr_str, device_id, timeout)
+            discovered_objects = await _read_objects(
+                client, target_addr_str, identifiers[:MAX_EXPLORED_OBJECTS], probing=not complete,
+            )
     except Exception as exc:
         return {
             "device_id": device_id,
-            "error": f"Inizializzazione stack BACnet fallita: {exc}",
+            "error": f"Esplorazione oggetti BACnet fallita: {exc}",
             "objects": dev.object_list if dev else [],
         }
 
-    discovered_objects: list[dict[str, Any]] = []
-    try:
-        target = Address(target_addr_str)
-        dev_obj_id = ObjectIdentifier(f"device,{device_id}")
-
-        # 1. Prova a leggere 'object-list'
-        obj_identifiers: list[Any] = []
-        try:
-            val = await asyncio.wait_for(
-                app.read_property(target, dev_obj_id, "object-list"),
-                timeout=timeout,
-            )
-            if isinstance(val, (list, tuple)):
-                obj_identifiers = list(val)
-        except Exception as exc:
-            logger.debug("Lettura diretta object-list non riuscita per device %d: %s. Tentativo probe selettivo.", device_id, exc)
-
-        # 2. Se object-list non è disponibile o vuota, prova con probe selettivo dei tipi comuni
-        if not obj_identifiers:
-            common_types = [
-                ("analog-input", range(0, 5)),
-                ("analog-value", range(0, 5)),
-                ("binary-input", range(0, 5)),
-                ("binary-value", range(0, 5)),
-            ]
-            for obj_type, instances in common_types:
-                for inst in instances:
-                    obj_identifiers.append((obj_type, inst))
-
-        # 3. Lettura dettagliata per ciascun oggetto (limite di sicurezza a 150 oggetti per evitare freeze)
-        consecutive_timeouts = 0
-        for item in obj_identifiers[:150]:
-            if consecutive_timeouts >= 2:
-                # Se due probe consecutivi vanno in timeout/errore, l'host non è raggiungibile: esci subito
-                break
-            try:
-                if isinstance(item, tuple) or hasattr(item, "__getitem__"):
-                    obj_type_str = str(item[0]).lower().replace("_", "-")
-                    obj_inst = int(item[1])
-                elif isinstance(item, str):
-                    parts = item.split(",") if "," in item else item.split(":")
-                    obj_type_str = parts[0].strip().lower().replace("_", "-")
-                    obj_inst = int(parts[1].strip())
-                elif hasattr(item, "value"):
-                    # bacpypes3 ObjectIdentifier instance
-                    obj_type_str = str(item.value[0]).lower().replace("_", "-")
-                    obj_inst = int(item.value[1])
-                else:
-                    continue
-
-                if obj_type_str == "device":
-                    continue
-
-                cur_obj_id = ObjectIdentifier(f"{obj_type_str},{obj_inst}")
-
-                # Read object-name
-                name = ""
-                try:
-                    name_val = await asyncio.wait_for(
-                        app.read_property(target, cur_obj_id, "object-name"),
-                        timeout=0.4,
-                    )
-                    name = str(name_val) if name_val is not None else ""
-                except Exception:
-                    pass
-
-                # Read present-value
-                pres_val = None
-                try:
-                    pv_val = await asyncio.wait_for(
-                        app.read_property(target, cur_obj_id, "present-value"),
-                        timeout=0.4,
-                    )
-                    if pv_val is not None:
-                        pres_val = str(pv_val)
-                except Exception:
-                    pass
-
-                # If both name and present_value failed on probed list, object doesn't exist
-                if not name and pres_val is None:
-                    consecutive_timeouts += 1
-                    continue
-
-                consecutive_timeouts = 0
-
-                # Read units (for analog objects)
-                units = ""
-                if "analog" in obj_type_str or "accumulator" in obj_type_str:
-                    try:
-                        u_val = await asyncio.wait_for(
-                            app.read_property(target, cur_obj_id, "units"),
-                            timeout=0.4,
-                        )
-                        if u_val is not None:
-                            units = str(u_val)
-                    except Exception:
-                        pass
-
-                # Format human readable units
-                unit_map = {
-                    "degrees-celsius": "°C",
-                    "degrees-fahrenheit": "°F",
-                    "percent": "%",
-                    "parts-per-million": "ppm",
-                    "pascals": "Pa",
-                    "kilopascals": "kPa",
-                    "bars": "bar",
-                    "volts": "V",
-                    "amperes": "A",
-                    "kilowatt-hours": "kWh",
-                    "kilowatts": "kW",
-                    "liters-per-second": "l/s",
-                    "cubic-meters-per-hour": "m³/h",
-                    "hertz": "Hz",
-                    "revolutions-per-minute": "rpm",
-                }
-                display_unit = unit_map.get(units.lower(), units)
-
-                discovered_objects.append({
-                    "identifier": f"{obj_type_str}:{obj_inst}",
-                    "type": obj_type_str,
-                    "instance": obj_inst,
-                    "name": name or f"{obj_type_str}_{obj_inst}",
-                    "present_value": pres_val if pres_val is not None else "—",
-                    "units": display_unit,
-                })
-            except Exception as item_err:
-                logger.debug("Error exploring object %s: %s", item, item_err)
-                continue
-
-    finally:
-        try:
-            _safe_close(app)
-        except Exception:
-            pass
+    total = len(identifiers) if complete else len(discovered_objects)
+    if total > MAX_EXPLORED_OBJECTS:
+        logger.warning(
+            "Device BACnet %d: %d oggetti dichiarati, esplorati i primi %d",
+            device_id, total, MAX_EXPLORED_OBJECTS,
+        )
 
     # Aggiorna lo stato se il dispositivo è censito
-    if dev:
+    if dev and discovered_objects:
         dev.object_list = discovered_objects
         state.upsert_bacnet(dev)
 
@@ -651,6 +611,8 @@ async def explore_bacnet_objects(
         "device_id": device_id,
         "address": target_addr_str,
         "count": len(discovered_objects),
+        "total_objects": total,
+        "truncated": total > MAX_EXPLORED_OBJECTS,
         "objects": discovered_objects,
     }
 
