@@ -142,7 +142,10 @@ def _apply_to_devices(checks: list[AcceptanceCheck], results: list[dict[str, Any
         if p.protocol == "bacnet":
             key = ("bacnet", str(p.device_id))
         else:
-            key = ("modbus", f"{p.ip if p.protocol == 'modbus_tcp' else p.port}-{p.slave_id}")
+            endpoint = p.port
+            if p.protocol == "modbus_tcp":
+                endpoint = p.ip if p.tcp_port == 502 else f"{p.ip}:{p.tcp_port}"
+            key = ("modbus", f"{endpoint}-{p.slave_id}")
         groups.setdefault(key, []).append(result)
 
     updated = 0
@@ -171,10 +174,14 @@ async def run_plan(
 
     from core.simulator import simulator
     from data.state import state
+    from scanners.field_tools import hold_ports
 
     started = time.time()
     simulated = simulator.is_active
-    readings = await read_points([c.point for c in checks], timeout=timeout)
+    ports = [] if simulated else [c.point.port for c in checks if c.point.protocol == "modbus_rtu"]
+    # Porta occupata non significa impianto bocciato: la prova non parte affatto.
+    with hold_ports(ports, f"Prova di collaudo «{plan['name']}»"):
+        readings = await read_points([c.point for c in checks], timeout=timeout)
     results = [_outcome(c, r) for c, r in zip(checks, readings)]
     finished = time.time()
     counts = {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "error")}

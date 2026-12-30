@@ -8,6 +8,23 @@
 
 ---
 
+# Revisione v1.6.1 (2026-12-30)
+
+Rilievi raccolti da una revisione automatica esterna e da una lettura indipendente. Ognuno è stato controllato sul codice; quelli corretti hanno un test in `tests/test_revisione_15.py` che fallisce sulla 1.5.0. L'elenco delle correzioni è in `CHANGELOG.md`.
+
+**Rilievi scartati**
+- «`IP_ADD_MEMBERSHIP` prima di `bind` fallisce sempre su Windows»: provato in loopback, funziona. Il difetto vero era il ripiego del monitor KNX su una porta casuale.
+- «`os.path.exists("COM1")` è sempre falso»: è vero per le porte presenti. Il recupero dopo disconnessione ora prova comunque ad aprire la porta.
+- «WebSocket senza client trattato come locale»: non raggiungibile con uvicorn; ora è comunque rifiutato.
+
+**Non verificato**: bus RS485 reale (temporizzazioni, parità, scollegamento USB), BBMD e controllori BACnet reali, KNX in multicast, cattura ARP con Npcap e due schede reali sullo stesso IP (la verifica per MAC è provata su una rete simulata).
+
+**Limiti noti**
+- Una mappa importata senza `device_key` vale per tutti i dispositivi con quello Slave ID.
+- La verifica delle schede in conflitto non attraversa i router e prova solo le porte più comuni.
+- L'installazione automatica è provata con installer finti: download, firma e avvio di quelli veri vanno provati su un PC senza Npcap.
+- Le scansioni IP oltre 1024 indirizzi vengono troncate.
+
 # BACnet reale, verbali ed esportazioni v1.5.0 (2026-12-26)
 
 Stessa causa di fondo dei rilievi D1–D3: percorsi provati solo sul simulatore, o

@@ -22,6 +22,7 @@ risorsa anche da thread di executor, non solo dall'event loop.
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -36,7 +37,11 @@ KNX_IP = "knx-ip"
 
 def serial_resource(port: str | None) -> str:
     """Chiave di risorsa per una porta seriale (es. `serial:/dev/ttyUSB0`)."""
-    return f"serial:{(port or '').strip() or 'non-specificata'}"
+    name = (port or "").strip()
+    # Windows apre la stessa porta come COM3, com3 e \\\\.\\COM3.
+    if match := re.fullmatch(r"(?:\\\\\.\\)?(com\d+)", name, re.IGNORECASE):
+        name = match.group(1).upper()
+    return f"serial:{name or 'non-specificata'}"
 
 
 def iface_resource(kind: str, iface: str | None) -> str:
@@ -92,7 +97,7 @@ class ResourceBusyError(RuntimeError):
             "conflicting_label": self.holder.label,
             "hint": (
                 "Attendi il termine dell'operazione in corso oppure arrestala "
-                "con POST /api/v1/scan/abort/{session_id}."
+                f"con POST /api/v1/scan/abort/{self.holder.session_id}."
             ),
         }
 
@@ -101,6 +106,11 @@ class ResourceBusyError(RuntimeError):
 
 _lock = threading.Lock()
 _claims: dict[str, ResourceClaim] = {}
+
+
+#: Prefisso di sessione dei lettori che passano da `scanners.field_tools`, già
+#: serializzati fra loro: escludono le scansioni, non le letture puntuali.
+SHARED_READER_PREFIX = "trend:"
 
 
 def acquire(resource: str, session_id: str, label: str) -> ResourceClaim:

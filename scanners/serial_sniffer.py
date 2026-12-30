@@ -130,6 +130,7 @@ class SerialSniffer(BaseScanner):
     def __init__(self, session_id: str) -> None:
         super().__init__(session_id)
         self._log = logger.getChild("serial_sniffer")
+        self._queries: dict[tuple[int, int], tuple[int, int]] = {}
 
     async def scan(self, *args, **kwargs) -> None:
         pass  # implementa BaseScanner ABC
@@ -252,6 +253,7 @@ class SerialSniffer(BaseScanner):
         active_nodes: set[int] = set()
 
         raw_buffer = bytearray()
+        first_burst = True
 
         try:
             while not self.is_aborted() and time.monotonic() < deadline:
@@ -278,33 +280,38 @@ class SerialSniffer(BaseScanner):
                     recovered = False
                     while not self.is_aborted() and time.monotonic() < deadline:
                         time.sleep(1.0)
-                        import os
-                        if os.path.exists(req.port):
-                            try:
-                                ser = serial.Serial(
-                                    port=req.port,
-                                    baudrate=baud,
-                                    bytesize=8,
-                                    parity=parity_str,
-                                    stopbits=stopbits,
-                                    timeout=0.04,
-                                )
-                                recovered = True
-                                self._log.info(
-                                    "Convertitore seriale %s RICONNESSO (Hot-Plug auto-recovery OK).", req.port
-                                )
-                                manager.broadcast_sync({
-                                    "event": "hardware_reconnect",
-                                    "port": req.port,
-                                    "message": f"Convertitore seriale {req.port} ricollegato e operativo."
-                                })
-                                break
-                            except Exception:
-                                pass
+                        # Si prova ad aprire e basta: «COM3» non è un file, quindi
+                        # controllarne l'esistenza su Windows la negava sempre.
+                        try:
+                            ser = serial.Serial(
+                                port=req.port,
+                                baudrate=baud,
+                                bytesize=8,
+                                parity=parity_str,
+                                stopbits=stopbits,
+                                timeout=0.04,
+                            )
+                        except Exception:
+                            continue
+                        recovered = True
+                        self._log.info(
+                            "Convertitore seriale %s RICONNESSO (Hot-Plug auto-recovery OK).", req.port
+                        )
+                        manager.broadcast_sync({
+                            "event": "hardware_reconnect",
+                            "port": req.port,
+                            "message": f"Convertitore seriale {req.port} ricollegato e operativo."
+                        })
+                        break
 
                     if not recovered:
-                        self._log.warning("Scansione terminata a causa della disconnessione prolungata di %s.", req.port)
-                        break
+                        if self.is_aborted():
+                            break
+                        msg = f"Convertitore {req.port} disconnesso e non più ricollegato: ascolto incompleto."
+                        self._log.warning(msg)
+                        state.update_session(self.session_id, error_message=msg)
+                        state.finish_session(self.session_id, ScanStatus.ERROR)
+                        return False
                     continue
 
                 now = time.monotonic()
@@ -328,6 +335,13 @@ class SerialSniffer(BaseScanner):
                         req.protocol_filter,
                         active_nodes,
                     )
+                    if not chunk and raw_buffer:
+                        # Linea in silenzio: ciò che resta non diventerà un frame.
+                        leftover = self._close_burst(raw_buffer, req.port, baud, parity_str, stopbits, active_nodes)
+                        # Il primo residuo è di norma un frame preso a metà.
+                        if leftover and not first_burst:
+                            frames_found.append(leftover)
+                        first_burst = False
                     for frame_ok, is_valid in frames_found:
                         total_frames += 1
                         if is_valid:
@@ -479,9 +493,14 @@ class SerialSniffer(BaseScanner):
         results: list[tuple[SerialFrame, bool]] = []
 
         while len(buf) >= 4:
+            mb_result = self._find_modbus_frame(buf) if proto_filter in ("auto", "modbus_rtu") else None
+
             # 1. Tentativo BACnet MS-TP (Preambolo 0x55 0xFF)
             if proto_filter in ("auto", "bacnet_mstp"):
                 mstp_idx = buf.find(b"\x55\xFF")
+                # 0x55FF può essere un valore dentro un frame Modbus integro.
+                if mb_result is not None and mb_result[0] < mstp_idx:
+                    mstp_idx = -1
                 if mstp_idx != -1:
                     # Se c'è spazzatura prima del preambolo, eliminiamola
                     if mstp_idx > 0:
@@ -495,13 +514,14 @@ class SerialSniffer(BaseScanner):
                     header = bytes(buf[2:8])
                     if not check_mstp_header_crc(header):
                         # Header CRC non valido: scarta solo il preambolo per avanzare
+                        raw_hex = bytes(buf[:8]).hex(" ").upper()
                         del buf[:2]
                         results.append((
                             SerialFrame(
                                 protocol=Protocol.BACNET_MSTP,
                                 direction=FrameDirection.UNKNOWN,
                                 summary="BACnet MS-TP: Header CRC Error",
-                                raw_hex=buf[:8].hex(" ").upper() if len(buf) >= 8 else buf.hex(" ").upper(),
+                                raw_hex=raw_hex,
                                 crc_ok=False,
                             ),
                             False,
@@ -521,9 +541,10 @@ class SerialSniffer(BaseScanner):
 
             # 2. Tentativo Modbus RTU
             if proto_filter in ("auto", "modbus_rtu"):
-                mb_result = self._find_modbus_frame(buf)
                 if mb_result is not None:
                     start_idx, end_idx = mb_result
+                    if start_idx >= 4:
+                        results.append((self._corrupted_frame(bytes(buf[:start_idx])), False))
                     raw_frame = bytes(buf[start_idx:end_idx])
                     del buf[:end_idx]
 
@@ -545,19 +566,39 @@ class SerialSniffer(BaseScanner):
     # ── Dissettore Modbus RTU ─────────────────────────────────────────────────
 
     def _find_modbus_frame(self, data: bytes | bytearray) -> Optional[tuple[int, int]]:
+        """Primo frame Modbus RTU con struttura e CRC validi, come (inizio, fine)."""
+        from scanners.modbus import find_modbus_frame
+        return find_modbus_frame(data)
+
+    @staticmethod
+    def _corrupted_frame(raw: bytes) -> SerialFrame:
+        frame = SerialFrame(
+            protocol=Protocol.MODBUS_RTU,
+            direction=FrameDirection.UNKNOWN,
+            summary=f"Trama non riconosciuta o con CRC errato ({len(raw)} byte)",
+            raw_hex=raw[:32].hex(" ").upper() + ("…" if len(raw) > 32 else ""),
+            crc_ok=False,
+        )
+        state.record_serial_frame(frame)
+        return frame
+
+    def _close_burst(
+        self, buf: bytearray, port: str, baud: int, parity: str, stopbits: int, active_nodes: set[int],
+    ) -> Optional[tuple[SerialFrame, bool]]:
         """
-        Cerca un sotto-intervallo [start:end] con CRC-16 Modbus valido.
-        I frame Modbus tipici variano da 4 a 256 byte.
+        Classifica i byte rimasti quando la linea tace. Scartarli in silenzio
+        dava «0 errori, bus conforme» su una linea che perde metà delle trame.
         """
-        n = len(data)
-        for start in range(min(n - 3, 64)):
-            # I codici funzione Modbus standard sono compresi tra 1 e 127 (o 128..255 per eccezioni)
-            if start + 1 < n and data[start] == 0:
-                continue  # Broadcast slave ID 0 ha senso solo se c'è funzione valida
-            for end in range(start + 4, min(start + 256, n) + 1):
-                if check_modbus_crc(data[start:end]):
-                    return (start, end)
-        return None
+        raw = bytes(buf)
+        buf.clear()
+        if len(raw) < 4:
+            return None  # disturbo di commutazione del transceiver, non una trama
+        if 1 <= raw[0] <= 247 and check_modbus_crc(raw):
+            # CRC valido sull'intera trama: function code proprietario.
+            frame = self._dissect_modbus_frame(raw, port, baud, parity, stopbits, active_nodes)
+            state.record_serial_frame(frame)
+            return frame, True
+        return self._corrupted_frame(raw), False
 
     def _dissect_modbus_frame(
         self,
@@ -578,6 +619,9 @@ class SerialSniffer(BaseScanner):
         function_name = f"FC{fc:02d}"
         summary = ""
         data_dict: dict[str, Any] = {"raw_len": len(raw)}
+        # Ultima domanda del master per (slave, funzione): dà l'indirizzo alla
+        # risposta, che di suo porta solo i valori.
+        query = self._queries.pop((slave_id, fc), None)
 
         # Gestione Eccezioni (bit 7 impostato)
         if fc >= 0x80:
@@ -598,7 +642,7 @@ class SerialSniffer(BaseScanner):
         elif fc in (1, 2):
             kind = "Coils" if fc == 1 else "Discrete Inputs"
             function_name = f"FC{fc:02d} Read {kind}"
-            if len(raw) == 8:
+            if len(raw) == 8 and not (query and raw[2] == 3 and (query[1] + 7) // 8 == 3):
                 # Query del Master: [ID, FC, StartHi, StartLo, CountHi, CountLo, CRC, CRC]
                 start_addr = (raw[2] << 8) | raw[3]
                 count = (raw[4] << 8) | raw[5]
@@ -606,6 +650,7 @@ class SerialSniffer(BaseScanner):
                 summary = f"Master ➔ Slave {slave_id}: Read {kind} [{start_addr}..{start_addr + count - 1}] (cnt={count})"
                 data_dict["start_addr"] = start_addr
                 data_dict["count"] = count
+                self._queries[(slave_id, fc)] = (start_addr, count)
             else:
                 # Risposta dello Slave: [ID, FC, ByteCount, Data..., CRC, CRC]
                 byte_count = raw[2]
@@ -617,7 +662,7 @@ class SerialSniffer(BaseScanner):
         elif fc in (3, 4):
             kind = "Holding Regs" if fc == 3 else "Input Regs"
             function_name = f"FC{fc:02d} Read {kind}"
-            if len(raw) == 8:
+            if len(raw) == 8 and not (query and raw[2] == 3 and (query[1] + 7) // 8 == 3):
                 # Query del Master: [ID, FC, StartHi, StartLo, CountHi, CountLo, CRC, CRC]
                 start_addr = (raw[2] << 8) | raw[3]
                 count = (raw[4] << 8) | raw[5]
@@ -625,6 +670,7 @@ class SerialSniffer(BaseScanner):
                 summary = f"Master ➔ Slave {slave_id}: Read {kind} [{start_addr}..{start_addr + count - 1}] (cnt={count})"
                 data_dict["start_addr"] = start_addr
                 data_dict["count"] = count
+                self._queries[(slave_id, fc)] = (start_addr, count)
             else:
                 # Risposta dello Slave: [ID, FC, ByteCount, Reg1Hi, Reg1Lo..., CRC, CRC]
                 byte_count = raw[2]
@@ -639,7 +685,14 @@ class SerialSniffer(BaseScanner):
                 data_dict["registers"] = regs_values
 
                 # Upsert automatico del dispositivo scoperto nello stato globale
-                dev_regs = {f"reg_{idx}": val for idx, val in enumerate(regs_values)}
+                dev_regs: dict[str, Any] = {}
+                if query and query[1] == reg_count:
+                    kind_name, prefix = ("holding", "reg_") if fc == 3 else ("input", "input_")
+                    for reg_addr, val in enumerate(regs_values, start=query[0]):
+                        dev_regs[f"{prefix}{reg_addr}"] = {
+                            "address": reg_addr, "type": kind_name, "raw_dec": val, "raw_hex": f"0x{val:04X}",
+                            "int16": val - 65536 if val > 32767 else val, "float32": None,
+                        }
                 dev = ModbusDevice(
                     slave_id=slave_id,
                     protocol=Protocol.MODBUS_RTU,
@@ -652,6 +705,9 @@ class SerialSniffer(BaseScanner):
                     registers=dev_regs,
                     tags=["sniffed", "passive"],
                 )
+                known = state.modbus_devices.get(state.modbus_key(dev))
+                if known is not None:
+                    dev.registers = {**known.registers, **dev_regs}
                 state.upsert_modbus(dev)
 
         # FC05 (Write Single Coil) / FC06 (Write Single Register)
@@ -744,9 +800,11 @@ class SerialSniffer(BaseScanner):
             data_crc_ok = check_mstp_data_crc(data_block)
 
         # Mappatura nodi attivi
-        active_nodes.add(src_mac)
-        if dest_mac != 255:
-            active_nodes.add(dest_mac)
+        if data_crc_ok:
+            active_nodes.add(src_mac)
+            # Il Poll For Master interroga anche i MAC liberi: non prova presenza.
+            if dest_mac != 255 and frame_type != 1:
+                active_nodes.add(dest_mac)
 
         type_names = {
             0: "Token",
@@ -783,7 +841,11 @@ class SerialSniffer(BaseScanner):
             address=f"MS/TP MAC:{src_mac}",
             tags=["sniffed", "passive", f"mstp_mac_{src_mac}"],
         )
-        state.upsert_bacnet(dev)
+        # Il MAC (0..127) non è un Device ID: non deve prendere il posto del
+        # dispositivo BACnet/IP che ha davvero quel numero.
+        known = state.bacnet_devices.get(src_mac)
+        if data_crc_ok and (known is None or known.protocol == Protocol.BACNET_MSTP):
+            state.upsert_bacnet(dev)
 
         frame = SerialFrame(
             protocol=Protocol.BACNET_MSTP,

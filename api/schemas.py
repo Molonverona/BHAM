@@ -4,6 +4,7 @@ Contracts and Pydantic schemas for the REST API and OpenAPI documentation.
 """
 from __future__ import annotations
 
+from ipaddress import IPv4Address
 from typing import Any, Optional
 from pydantic import BaseModel, Field
 
@@ -318,11 +319,18 @@ class ModbusQuickReadRequest(BaseModel):
 
 class ModbusQuickReadResponse(BaseModel):
     success: bool = Field(..., description="Esito della lettura")
+    status: Optional[str] = Field(None, description="Esito sintetico: ok, error, busy, safe_mode_locked")
     slave_id: Optional[int] = Field(None, description="Slave ID interrogato")
     function_code: Optional[int] = Field(None, description="Function Code utilizzato")
     address: Optional[int] = Field(None, description="Indirizzo base del registro")
     count: Optional[int] = Field(None, description="Numero di elementi letti")
     raw_values: list[Any] = Field(default_factory=list, description="Valori grezzi estratti dal bus")
+    registers: list[int] = Field(default_factory=list, description="Registri letti (FC03/FC04)")
+    coils: list[bool] = Field(default_factory=list, description="Bobine o ingressi letti (FC01/FC02)")
+    hex_values: list[str] = Field(default_factory=list, description="Registri in esadecimale")
+    int16_values: list[int] = Field(default_factory=list, description="Registri come interi con segno")
+    float32_be: list[float] = Field(default_factory=list, description="Float32 dai primi due registri (ABCD)")
+    float32_le: list[float] = Field(default_factory=list, description="Float32 dai primi due registri (CDAB)")
     decoding: dict[str, Any] = Field(default_factory=dict, description="Decodifica immediata: raw_dec, raw_hex, int16, uint16, float32_be, float32_le")
     simulated: bool = Field(False, description="True se la lettura è stata servita dal simulatore d'impianto")
     elapsed_ms: float = Field(..., description="Latenza di esecuzione in millisecondi")
@@ -347,10 +355,13 @@ class ModbusQuickWriteRequest(BaseModel):
 
 class ModbusQuickWriteResponse(BaseModel):
     success: bool = Field(..., description="Esito dell'operazione di forzatura")
+    status: Optional[str] = Field(None, description="Esito sintetico: ok, error, busy, safe_mode_locked")
+    audit_id: Optional[str] = Field(None, description="Voce INTENT del Registro Manovre")
     slave_id: Optional[int] = Field(None, description="Slave ID target")
     function_code: Optional[int] = Field(None, description="Function Code utilizzato")
     address: Optional[int] = Field(None, description="Indirizzo registro o coil scritto")
     written_values: list[Any] = Field(default_factory=list, description="Valori inviati sul bus")
+    verified_values: Optional[list[Any]] = Field(None, description="Valori riletti dopo la scrittura (null se non rileggibili)")
     simulated: bool = Field(False, description="True se la forzatura ha aggiornato il simulatore virtuale")
     elapsed_ms: float = Field(..., description="Tempo impiegato in millisecondi")
     message: Optional[str] = Field(None, description="Messaggio esplicativo dell'azione eseguita")
@@ -370,10 +381,16 @@ class BACnetPointOverrideRequest(BaseModel):
 
 class BACnetPointOverrideResponse(BaseModel):
     success: bool = Field(..., description="Esito del comando di override o relinquish")
-    device_id: int = Field(..., description="Device Instance ID target")
-    object_identifier: str = Field(..., description="Identificativo oggetto (tipo:istanza)")
+    status: Optional[str] = Field(None, description="Esito sintetico: ok, error, busy, safe_mode_locked")
+    audit_id: Optional[str] = Field(None, description="Voce INTENT del Registro Manovre")
+    device_id: Optional[int] = Field(None, description="Device Instance ID target")
+    object_identifier: Optional[str] = Field(None, description="Identificativo oggetto (tipo:istanza)")
+    object_type: Optional[str] = Field(None, description="Tipo oggetto BACnet")
+    instance: Optional[int] = Field(None, description="Istanza dell'oggetto")
+    written_value: Any = Field(None, description="Valore inviato (null se rilasciato)")
+    verified_value: Any = Field(None, description="presentValue riletto dopo il comando (null se non rileggibile)")
     value: Optional[str] = Field(None, description="Valore correntemente impostato (null se rilasciato)")
-    priority: int = Field(..., description="Livello di priorità coinvolto (1..16)")
+    priority: Optional[int] = Field(None, description="Livello di priorità coinvolto (1..16)")
     relinquish: bool = Field(False, description="True se l'operazione ha rilasciato la priorità manuale")
     simulated: bool = Field(False, description="True se il comando ha modificato un dispositivo virtuale simulato")
     elapsed_ms: float = Field(..., description="Latenza di esecuzione in millisecondi")
@@ -521,6 +538,7 @@ class SaveCustomProfileRequest(BaseModel):
 class ApplyProfileRequest(BaseModel):
     slave_id: int = Field(..., description="Indirizzo slave Modbus target (1..247)")
     profile_id: str = Field(..., description="ID del profilo da applicare dalla libreria")
+    device_key: Optional[str] = Field(None, description="Chiave endpoint-slave, se lo stesso ID è presente su più linee")
 
 
 class ApplyProfileResponse(BaseModel):
@@ -642,10 +660,38 @@ class SystemDiagnosticsResponse(BaseModel):
     has_serial_access: bool = Field(..., description="True se l'accesso alle porte seriali RS485 è consentito")
     serial_ports_count: int = Field(0, description="Numero di porte seriali COM/tty rilevate")
     network_interfaces_count: int = Field(0, description="Numero di schede di rete IPv4 attive")
+    app_version: str = Field("", description="Versione di BHAM in esecuzione")
+    is_frozen: bool = Field(False, description="True se BHAM è il binario installato o portable")
+    is_portable: bool = Field(False, description="True se BHAM è in modalità portable")
+    listen_port: int = Field(8765, description="Porta di ascolto effettiva")
+    windows_firewall_rule: Optional[bool] = Field(None, description="Regola di Windows Firewall presente (null se non verificabile)")
     tshark_available: bool = Field(False, description="True se Wireshark/tshark è installato")
     missing_requirements: list[str] = Field(default_factory=list, description="Elenco prerequisiti assenti")
     recommendations: list[str] = Field(default_factory=list, description="Azioni correttive consigliate")
     is_healthy: bool = Field(..., description="True se tutti i requisiti critici sono soddisfatti")
+
+
+class CompanionStatus(BaseModel):
+    id: str
+    name: str
+    purpose: str
+    required: bool = Field(..., description="False per i componenti facoltativi")
+    action: str = Field(..., description="Testo del pulsante di installazione o riparazione")
+    interactive: bool = Field(..., description="True se l'installer chiede conferme proprie")
+    ok: Optional[bool] = Field(None, description="Null se lo stato non è verificabile")
+    detail: str = ""
+    version: str = ""
+    update: str = Field("", description="Versione più recente disponibile")
+    job: dict[str, str] = Field(default_factory=dict, description="state: idle | running | done | error; message")
+
+
+class IntegrationSettingsModel(BaseModel):
+    enabled: bool = Field(False, description="True se i siti elencati possono comandare BHAM senza token")
+    origins: list[str] = Field(default_factory=list, max_length=50, description="Siti ammessi; * per tutti")
+
+
+class CardProbeRequest(BaseModel):
+    ip: IPv4Address = Field(..., description="IP da verificare, sulla rete locale")
 
 
 class CompanionDownloadRequest(BaseModel):

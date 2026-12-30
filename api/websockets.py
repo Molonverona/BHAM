@@ -18,6 +18,12 @@ from core.logger import logger, register_ws_hook
 log = logging.getLogger("bham.ws")
 
 
+#: Oltre questo tempo il client è considerato perso.
+SEND_TIMEOUT_S = 3.0
+#: Eventi in attesa oltre i quali si scartano i più vecchi.
+MAX_QUEUED_EVENTS = 5000
+
+
 class ConnectionManager:
     """
     Keeps track of all live WebSocket connections and exposes
@@ -83,14 +89,19 @@ class ConnectionManager:
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         """Send *payload* (serialised as JSON) to every connected client."""
-        dead: list[WebSocket] = []
-        for ws in list(self._active):
-            try:
-                await ws.send_text(json.dumps(payload, default=str))
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.disconnect(ws)
+        clients = list(self._active)
+        if not clients:
+            return
+        text = json.dumps(payload, default=str)
+        # In parallelo e a tempo: un tablet uscito dal Wi-Fi non deve fermare
+        # la telemetria di tutti gli altri.
+        results = await asyncio.gather(
+            *(asyncio.wait_for(ws.send_text(text), SEND_TIMEOUT_S) for ws in clients),
+            return_exceptions=True,
+        )
+        for ws, result in zip(clients, results):
+            if isinstance(result, Exception):
+                self.disconnect(ws)
 
     def broadcast_sync(self, payload: dict[str, Any]) -> None:
         """
@@ -98,7 +109,12 @@ class ConnectionManager:
         Call from synchronous scanner code or logging hooks.
         """
         if self._loop:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, payload)
+            self._loop.call_soon_threadsafe(self._enqueue, payload)
+
+    def _enqueue(self, payload: dict[str, Any]) -> None:
+        while self._queue.qsize() >= MAX_QUEUED_EVENTS:
+            self._queue.get_nowait()
+        self._queue.put_nowait(payload)
 
     # ── Log streaming ────────────────────────────────────────────────────────
 
@@ -115,14 +131,14 @@ class ConnectionManager:
                 }
             else:
                 payload = {"event": "log", "message": str(data), "level": "INFO"}
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, payload)
+            self._loop.call_soon_threadsafe(self._enqueue, payload)
 
     # ── State hook (registered with AppState) ────────────────────────────────
 
     def enqueue_state_event(self, payload: dict) -> None:
         """Registered with AppState.register_broadcast_hook; thread-safe."""
         if self._loop:
-            self._loop.call_soon_threadsafe(self._queue.put_nowait, payload)
+            self._loop.call_soon_threadsafe(self._enqueue, payload)
 
     # ── Pump coroutine ────────────────────────────────────────────────────────
 

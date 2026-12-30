@@ -96,8 +96,17 @@ def parse_status_flags(value: Any) -> list[str]:
     names = ("in-alarm", "fault", "overridden", "out-of-service")
     if value is None:
         return []
+    if isinstance(value, dict):
+        # Sessioni importate: contano i valori, non la presenza delle chiavi.
+        active = {canonical_type(k) for k, v in value.items() if v is True or str(v).strip().lower() in ("1", "true")}
+        return [n for n in names if n in active]
     if isinstance(value, str):
-        return [n for n in names if n in canonical_type(value.replace(";", " "))]
+        bits = re.fullmatch(r"[\[({ ]*([01])[,; ]*([01])[,; ]*([01])[,; ]*([01])[\])} ]*", value)
+        if bits is None:
+            return [n for n in names if n in canonical_type(value.replace(";", " "))]
+        value = [bit == "1" for bit in bits.groups()]
+    if not isinstance(value, Iterable):
+        return []
     items = list(value)
     if items and all(isinstance(i, str) for i in items):
         active = {canonical_type(i) for i in items}

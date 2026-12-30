@@ -18,6 +18,7 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import BaseModel, Field, model_validator
 
 from core.bacnet_objects import canonical_type, normalize_objects
+from core.resource_guard import serial_resource
 
 DataType = Literal[
     "uint16", "int16", "uint32", "uint32_le", "int32", "int32_le",
@@ -100,7 +101,7 @@ class PointSpec(BaseModel):
             return f"bacnet:{self.device_id}"
         if self.protocol == "modbus_tcp":
             return f"tcp:{self.ip}:{self.tcp_port}"
-        return f"serial:{self.port}"
+        return serial_resource(self.port)
 
 
 class PointReading(BaseModel):
@@ -220,6 +221,7 @@ def inventory_points() -> list[PointSpec]:
     per il Modbus, oggetti esplorati per il BACnet.
     """
     from data.maps_manager import maps_manager
+    from data.models import Protocol
     from data.state import state
 
     points: list[PointSpec] = []
@@ -236,7 +238,7 @@ def inventory_points() -> list[PointSpec]:
         candidates: list[dict[str, Any]] = [
             {"address": e.register, "type": e.register_type, "label": e.label,
              "unit": e.unit, "scale": e.scale, "data_type": e.data_type}
-            for e in maps_manager.get_map(dev.slave_id)
+            for e in maps_manager.get_map(dev.slave_id, state.modbus_key(dev))
         ] or [r for r in dev.registers.values() if isinstance(r, dict) and r.get("address") is not None]
         for reg in candidates:
             try:
@@ -253,14 +255,19 @@ def inventory_points() -> list[PointSpec]:
                 continue
 
     for bdev in list(state.bacnet_devices.values()):
+        if bdev.protocol != Protocol.BACNET_IP:
+            continue
         for obj in normalize_objects(bdev.object_list):
             if not obj["type"].startswith(("analog-", "binary-", "multi-state-", "accumulator")):
                 continue
             if obj["instance"] is None:
                 continue
-            points.append(PointSpec(
-                protocol="bacnet", device_id=bdev.device_id, device_address=bdev.address,
-                object_type=obj["type"], instance=obj["instance"],
-                label=obj["name"][:120], unit=obj["units"][:24],
-            ))
+            try:
+                points.append(PointSpec(
+                    protocol="bacnet", device_id=bdev.device_id, device_address=bdev.address,
+                    object_type=obj["type"], instance=obj["instance"],
+                    label=obj["name"][:120], unit=obj["units"][:24],
+                ))
+            except ValueError:
+                continue
     return points

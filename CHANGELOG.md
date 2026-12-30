@@ -3,6 +3,42 @@
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 Le note della sezione corrispondente alla versione vengono pubblicate automaticamente nella GitHub Release.
 
+## [1.6.1] – 2026-12-30
+
+Riunisce in un'unica versione stabile la revisione completa della 1.5.0 e le nuove funzioni: verifica delle schede in conflitto, installazione dei componenti esterni, Modalità Integrazione Avanzata e Demo Mode isolata. Non è mai esistita una 1.6.0 pubblica. Le prove su RS485, BACnet e KNX reali restano da fare: dettagli in `AUDIT.md`.
+
+### Aggiunto
+- **Più MAC sullo stesso IP**: segnalazione immediata, marcatore in tabella, confronto in Device Lens, righe separate nei verbali. Ogni scheda conserva i propri dati (produttore, nome, porte, orari, avvistamenti). La diagnosi distingue due schede attive insieme (critico) da due viste in momenti diversi (avviso).
+- **Verifica delle schede in conflitto** (Device Lens, `POST /api/v1/scan/ip/cards`): interroga ogni MAC separatamente, così porte e nome sono attribuiti alla scheda giusta. Solo sulla rete locale.
+- **Componenti esterni** (`bham --setup`, `python bham.py --setup`, Impostazioni › Diagnostica): controlla, ripara e installa librerie, Npcap, driver USB-RS485, regola del firewall e Wireshark. Installer dal sito ufficiale, eseguiti solo con firma digitale valida del produttore. Npcap gratuito richiede le conferme dell'operatore: l'installazione silenziosa è riservata alla versione OEM.
+- `scripts/prova_banco.py`: prova in sola lettura su dispositivi reali, con esito.
+- `BHAM_DATA_DIR`: cartella unica per tutto ciò che BHAM scrive.
+- Lettura di verifica dopo ogni scrittura Modbus e BACnet, con i valori riletti mostrati all'operatore.
+- `DELETE /api/v1/maps`; `device_key` facoltativa in `/profiles/apply`.
+
+### Cambiato
+- **Accesso da altri siti web**: prima era sempre possibile dal browser del PC che esegue BHAM; ora è una scelta esplicita, la **Modalità Integrazione Avanzata** (Impostazioni › Sicurezza), con l'elenco dei siti ammessi o `*` per tutti. È spenta finché non la si attiva; Safe Mode resta valido. Il QR code con il token non è servito né a questi siti né alla LAN senza autenticazione.
+- **Demo Mode isolata**: scansioni e strumenti lavorano solo sull'impianto virtuale, senza rete né porte seriali. Non si attiva con una scansione o un trend in corso.
+- **Ascolto ARP senza Amministratore** se Npcap non è installato in modalità riservata.
+- Le mappe punti possono appartenere a una linea (`device_key`, per esempio `COM3-1`); quelle con il solo Slave ID continuano a funzionare.
+- I test scrivono in una cartella temporanea.
+
+### Risolto (critico)
+- **Comandi al dispositivo sbagliato**: con lo stesso Slave ID su due linee l'interfaccia scriveva al primo della lista, con i parametri della configurazione generale.
+- **Valori digitati male scritti come 0** (o su Slave ID 1, o Device ID 1001): ora il comando viene rifiutato.
+- **Scritture dai profili personalizzati fuori dalla loro cartella** (path traversal).
+
+### Risolto
+- Ascolto RS485 mai avviato dall'interfaccia; «Continuo» ignorato; procedura guidata senza porte e con esito dichiarato prima della fine.
+- Risultati inventati: ping della console, profilo associato da Device Lens, mappe «svuotate».
+- Scansioni interrotte o fallite dichiarate complete; oggetti BACnet parziali che sostituivano quelli completi.
+- Una prova di collaudo con porta occupata archiviava un verdetto negativo: ora risponde 409.
+- Testi letti dagli apparati interpretati come HTML, formule Excel o marcatori PDF.
+- Watch List: letture sovrapposte, prosecuzione a finestra chiusa, formato `float32`/`int16` ignorato, punti salvati non ricaricati.
+- Report ed esportazioni con errore 401 da tablet e telefoni.
+- Session Diff: variazioni dei registri non viste; due bus con lo stesso ID ridotti a uno.
+- La scansione registri apriva la porta seriale vera anche in Demo Mode.
+
 ## [1.5.0] – 2026-12-26
 
 Due filoni. Il primo è il nuovo **Centro Collaudo**: diagnosi d'impianto, registrazione trend su disco e prove di accettazione automatiche. Il secondo è una correzione di fondo: fino alla v1.3.0 **lettura e forzatura dei punti BACnet reali non hanno mai funzionato** e **i verbali Excel e PDF fallivano** appena l'inventario conteneva un host con servizi aperti. La suite non poteva accorgersene, perché quei percorsi erano provati solo sul simulatore.

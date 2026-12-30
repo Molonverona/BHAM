@@ -140,14 +140,16 @@ class CommissioningStore:
             "(SELECT MAX(s.ts) FROM samples s JOIN points p ON p.id=s.point_id "
             " WHERE p.campaign_id=campaigns.id), created_at) WHERE status='running'")
 
+    _CAMPAIGNS = (
+        "SELECT c.*, (SELECT COUNT(*) FROM points p WHERE p.campaign_id=c.id) AS point_count, "
+        "(SELECT COUNT(*) FROM events e WHERE e.campaign_id=c.id AND e.kind!='clear') AS event_count "
+        "FROM campaigns c ")
+
     def list_campaigns(self) -> list[dict[str, Any]]:
-        return self._all(
-            "SELECT c.*, (SELECT COUNT(*) FROM points p WHERE p.campaign_id=c.id) AS point_count, "
-            "(SELECT COUNT(*) FROM events e WHERE e.campaign_id=c.id AND e.kind!='clear') AS event_count "
-            "FROM campaigns c ORDER BY c.created_at DESC")
+        return self._all(self._CAMPAIGNS + "ORDER BY c.created_at DESC")
 
     def get_campaign(self, campaign_id: str) -> Optional[dict[str, Any]]:
-        return self._one("SELECT * FROM campaigns WHERE id=?", (campaign_id,))
+        return self._one(self._CAMPAIGNS + "WHERE c.id=?", (campaign_id,))
 
     def delete_campaign(self, campaign_id: str) -> bool:
         return self._run("DELETE FROM campaigns WHERE id=?", (campaign_id,)) > 0
@@ -193,6 +195,10 @@ class CommissioningStore:
     def events(self, campaign_id: str, limit: int = 200) -> list[dict[str, Any]]:
         return self._all("SELECT * FROM events WHERE campaign_id=? ORDER BY ts DESC, id DESC LIMIT ?",
                          (campaign_id, limit))
+
+    def event_count(self, campaign_id: str) -> int:
+        """Eventi della campagna, rientri esclusi, senza il limite di `events`."""
+        return self._one("SELECT COUNT(*) AS n FROM events WHERE campaign_id=? AND kind!='clear'", (campaign_id,))["n"]
 
     def raw_samples(self, campaign_id: str) -> Iterable[dict[str, Any]]:
         """Tutti i campioni in ordine di tempo, a blocchi (campagne da milioni di righe)."""

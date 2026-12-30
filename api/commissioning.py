@@ -172,7 +172,7 @@ async def start_trend(req: TrendStartRequest) -> dict:
         raise HTTPException(status_code=409, detail=busy.as_detail()) from busy
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {**_campaign_or_404(campaign_id), "point_count": len(req.points)}
+    return {**await asyncio.to_thread(_campaign_or_404, campaign_id), "point_count": len(req.points)}
 
 
 @router.get("/trends/{campaign_id}", response_model=TrendDetail, summary="Dettaglio, statistiche e serie decimate")
@@ -187,22 +187,22 @@ async def get_trend(campaign_id: str, buckets: int = Query(300, ge=20, le=2000))
         ]
         events = store.events(campaign_id)
         return {**campaign, "points": points, "events": events, "point_count": len(points),
-                "event_count": sum(e["kind"] != "clear" for e in events)}
+                "event_count": store.event_count(campaign_id)}
 
     return await asyncio.to_thread(_load)
 
 
 @router.post("/trends/{campaign_id}/stop", response_model=TrendCampaign, summary="Arresta una campagna in corso")
 async def stop_trend(campaign_id: str) -> dict:
-    _campaign_or_404(campaign_id)
+    await asyncio.to_thread(_campaign_or_404, campaign_id)
     if not await trend_recorder.stop(campaign_id):
         raise HTTPException(status_code=409, detail="La campagna non è in corso.")
-    return _campaign_or_404(campaign_id)
+    return await asyncio.to_thread(_campaign_or_404, campaign_id)
 
 
 @router.delete("/trends/{campaign_id}", response_model=DeletedResponse, summary="Elimina una campagna conclusa")
 async def delete_trend(campaign_id: str) -> dict:
-    _campaign_or_404(campaign_id)
+    await asyncio.to_thread(_campaign_or_404, campaign_id)
     if trend_recorder.is_active(campaign_id):
         raise HTTPException(status_code=409, detail="Arrestare la campagna prima di eliminarla.")
     return {"deleted": await asyncio.to_thread(store.delete_campaign, campaign_id)}
@@ -215,8 +215,8 @@ def _csv_safe(text: str) -> str:
 
 @router.get("/trends/{campaign_id}/csv", summary="Esporta tutti i campioni in CSV", response_class=StreamingResponse)
 async def export_trend(campaign_id: str) -> StreamingResponse:
-    _campaign_or_404(campaign_id)
-    points = {p["id"]: PointSpec.model_validate(p["spec"]) for p in store.get_points(campaign_id)}
+    await asyncio.to_thread(_campaign_or_404, campaign_id)
+    points = {p["id"]: PointSpec.model_validate(p["spec"]) for p in await asyncio.to_thread(store.get_points, campaign_id)}
 
     def _rows() -> Iterator[str]:
         buffer = io.StringIO()
@@ -265,7 +265,7 @@ async def create_plan(req: PlanRequest) -> dict:
 
 @router.put("/plans/{plan_id}", response_model=PlanResponse, summary="Aggiorna un piano di collaudo")
 async def update_plan(plan_id: str, req: PlanRequest) -> dict:
-    if store.get_plan(plan_id) is None:
+    if await asyncio.to_thread(store.get_plan, plan_id) is None:
         raise HTTPException(status_code=404, detail="Piano di collaudo non trovato.")
     return await asyncio.to_thread(_save_plan, plan_id, req)
 
@@ -288,6 +288,8 @@ async def execute_plan(plan_id: str, req: RunRequest) -> dict:
                               apply_to_devices=req.apply_to_devices)
     except KeyError:
         raise HTTPException(status_code=404, detail="Piano di collaudo non trovato.") from None
+    except ResourceBusyError as busy:
+        raise HTTPException(status_code=409, detail=busy.as_detail()) from busy
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -42,6 +42,8 @@ class MapEntry:
     scale: float = 1.0
     description: str = ""
     data_type: str = "uint16"
+    device_key: str = ""  # linea e slave («COM3-1»); vuoto = qualunque linea
+    access: str = ""  # "ro" | "rw"; vuoto = dedotto dal tipo di registro
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -71,6 +73,8 @@ class MapEntry:
             # I profili lo chiamano `format`: perderlo significava leggere come
             # uint16 le grandezze float32 di ogni multimetro.
             data_type=str(data.get("data_type") or data.get("format") or "uint16").lower(),
+            access=str(data.get("access") or "").lower(),
+            device_key=str(data.get("device_key") or ""),
         )
 
 
@@ -78,19 +82,19 @@ class MapsManager:
     """Gestione in-memory delle mappe punti BACS Help con persistenza JSON."""
 
     def __init__(self) -> None:
-        # Chiave: slave_id (int) -> Lista di MapEntry
-        self._maps: dict[int, list[MapEntry]] = {}
+        # Chiave: dispositivo («COM3-1») se la mappa è sua, altrimenti il solo slave ID.
+        self._maps: dict[int | str, list[MapEntry]] = {}
 
     def clear(self) -> None:
         """Svuota tutte le mappe in memoria."""
         self._maps.clear()
         logger.info("MapsManager: tutte le mappe rimosse dalla memoria")
 
-    def get_map(self, slave_id: int) -> list[MapEntry]:
-        """Ritorna i punti mappati per un determinato slave ID."""
-        return list(self._maps.get(slave_id, []))
+    def get_map(self, slave_id: int, device_key: Optional[str] = None) -> list[MapEntry]:
+        """Mappa del dispositivo; in mancanza, quella valida per lo slave ID su ogni linea."""
+        return list(self._maps.get(device_key or slave_id) or self._maps.get(slave_id, []))
 
-    def get_all_maps(self) -> dict[int, list[MapEntry]]:
+    def get_all_maps(self) -> dict[int | str, list[MapEntry]]:
         """Ritorna l'intero dizionario delle mappe."""
         return {sid: list(entries) for sid, entries in self._maps.items()}
 
@@ -120,11 +124,13 @@ class MapsManager:
             if "devices" in raw_data and isinstance(raw_data["devices"], list):
                 for dev in raw_data["devices"]:
                     sid = dev.get("slave_id", 1)
+                    key = dev.get("device_key", "")
                     points = dev.get("points", [])
                     for pt in points:
                         if isinstance(pt, dict):
                             pt_copy = dict(pt)
                             pt_copy.setdefault("slave_id", sid)
+                            pt_copy.setdefault("device_key", key)
                             extracted_entries.append(MapEntry.from_dict(pt_copy))
             elif "points" in raw_data and isinstance(raw_data["points"], list):
                 for pt in raw_data["points"]:
@@ -147,7 +153,7 @@ class MapsManager:
 
         # Raggruppa e aggiorna per slave_id (upsert)
         for entry in extracted_entries:
-            sid = entry.slave_id
+            sid = entry.device_key or entry.slave_id
             if sid not in self._maps:
                 self._maps[sid] = []
 
@@ -167,16 +173,17 @@ class MapsManager:
         for sid in self._maps:
             self._maps[sid].sort(key=lambda x: (x.register_type, x.register))
 
-        logger.info("MapsManager: importati %d punti su %d slave", imported_count, len(self._maps))
+        logger.info("MapsManager: importati %d punti su %d dispositivi", imported_count, len(self._maps))
         return imported_count
 
     def export_to_json(self) -> dict[str, Any]:
         """Serializza lo stato in-memory in formato JSON BACS Help compatibile."""
         total_points = sum(len(pts) for pts in self._maps.values())
         devices_list = []
-        for sid, entries in sorted(self._maps.items()):
+        for sid, entries in sorted(self._maps.items(), key=lambda m: (m[1][0].slave_id if m[1] else 0, str(m[0]))):
             devices_list.append({
-                "slave_id": sid,
+                "slave_id": entries[0].slave_id if entries else sid,
+                "device_key": sid if isinstance(sid, str) else "",
                 "point_count": len(entries),
                 "points": [e.to_dict() for e in entries],
             })

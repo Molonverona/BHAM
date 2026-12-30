@@ -18,6 +18,7 @@ dispositivo già noto. Tre regole, ognuna nata da un difetto reale:
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import socket
 from contextlib import asynccontextmanager
@@ -110,6 +111,8 @@ class BACnetClient:
         from bacpypes3.pdu import Address
         from bacpypes3.primitivedata import Null, ObjectIdentifier
 
+        if not 1 <= int(priority) <= 16:
+            raise ValueError(f"Priorità BACnet non valida: {priority} (1..16).")
         otype = canonical_type(object_type)
         obj_id = ObjectIdentifier(f"{otype},{int(instance)}")
         typed = Null(()) if value is None else encode_present_value(otype, value)
@@ -157,12 +160,16 @@ def encode_present_value(object_type: str, value: Any) -> Any:
     if otype.startswith("binary-"):
         return BinaryPV("active" if parse_binary(value) else "inactive")
     if otype.startswith("analog-"):
-        return Real(float(value))
+        number = float(value)
+        if isinstance(value, bool) or not math.isfinite(number):
+            raise ValueError(f"Valore analogico non valido: {value!r}.")
+        return Real(number)
     if otype.startswith("multi-state-"):
-        state_number = int(float(value))
-        if state_number < 1:
-            raise ValueError("Gli stati multi-state BACnet partono da 1.")
-        return Unsigned(state_number)
+        number = float(value)
+        # Troncare 2,9 a 2 comanderebbe una modalità diversa da quella chiesta.
+        if isinstance(value, bool) or not number.is_integer() or number < 1:
+            raise ValueError(f"Stato multi-state non valido: {value!r} (interi da 1).")
+        return Unsigned(int(number))
     return CharacterString(str(value))
 
 

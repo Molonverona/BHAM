@@ -25,8 +25,8 @@ from core.paths import get_data_dir
 log = logger.getChild("sys_req")
 
 _SYSTEM = platform.system()  # "Windows" | "Linux" | "Darwin"
-NPCAP_DOWNLOAD_URL = "https://npcap.com/dist/npcap-1.80.exe"
-NPCAP_FILENAME = "npcap-1.80.exe"
+NPCAP_DOWNLOAD_URL = "https://npcap.com/dist/npcap-1.90.exe"
+NPCAP_FILENAME = "npcap-1.90.exe"
 
 # Nome della regola di Windows Firewall creata dall'installer Inno Setup.
 # Deve coincidere con quello usato in installer/bham.iss.
@@ -156,7 +156,7 @@ def download_npcap(dest_dir: Optional[Path] = None, timeout_s: float = 60.0) -> 
     # Headers standard per evitare blocchi anti-scraping
     req = urllib.request.Request(
         NPCAP_DOWNLOAD_URL,
-        headers={"User-Agent": "BHAM-FieldStation/1.5.0 (Windows Installer Helper)"},
+        headers={"User-Agent": "BHAM-FieldStation/1.6.1 (Windows Installer Helper)"},
     )
 
     with urllib.request.urlopen(req, timeout=timeout_s) as response:
@@ -167,6 +167,12 @@ def download_npcap(dest_dir: Optional[Path] = None, timeout_s: float = 60.0) -> 
         if dest_path.exists():
             dest_path.unlink()
         raise RuntimeError("Il file scaricato di Npcap è incompleto o non valido.")
+
+    if is_windows():
+        from core.companions import NPCAP_PUBLISHERS, signer_of
+        if signer_of(dest_path) not in NPCAP_PUBLISHERS:
+            dest_path.unlink()
+            raise RuntimeError("La firma digitale di Npcap non è valida: file eliminato.")
 
     log.info("Download Npcap completato con successo: %s (%d byte)", dest_path, dest_path.stat().st_size)
     return dest_path
@@ -211,17 +217,14 @@ def get_system_diagnostics() -> dict[str, Any]:
         if firewall_rule is False:
             recommendations.append(
                 "Nessuna regola di Windows Firewall per BHAM: l'accesso da tablet e "
-                "smartphone sulla LAN potrebbe essere bloccato. Reinstalla BHAM "
-                "selezionando l'opzione firewall, oppure esegui come Amministratore: "
-                'netsh advfirewall firewall add rule name="'
-                + WINDOWS_FIREWALL_RULE_NAME
-                + '" dir=in action=allow protocol=TCP localport=8765'
+                "smartphone sulla LAN potrebbe essere bloccato. Aggiungila da «Componenti "
+                "esterni» oppure con: bham --setup"
             )
         if not npcap_ok:
             missing.append("Driver Npcap mancante su Windows (wpcap.dll)")
             recommendations.append("Installa Npcap per abilitare la cattura ARP passiva e lo sniffer di rete.")
-        if not priv.is_root_or_admin:
-            recommendations.append("Esegui BHAM come Amministratore se desideri usare le raw socket su Windows.")
+        elif not priv.has_cap_net_raw:
+            recommendations.append("Npcap è riservato agli amministratori: per l'ascolto ARP avvia BHAM come Amministratore.")
     elif is_linux():
         if not priv.has_cap_net_raw and not priv.is_root_or_admin:
             missing.append("Permesso di rete CAP_NET_RAW mancante su Linux")
@@ -230,7 +233,7 @@ def get_system_diagnostics() -> dict[str, Any]:
             missing.append("Utente non appartenente al gruppo 'dialout'")
             recommendations.append("Esegui: sudo usermod -aG dialout $USER (e riavvia la sessione)")
 
-    has_packet_capture = (npcap_ok and priv.is_root_or_admin) if is_windows() else (priv.has_cap_net_raw or priv.is_root_or_admin)
+    has_packet_capture = (npcap_ok and priv.has_cap_net_raw) if is_windows() else (priv.has_cap_net_raw or priv.is_root_or_admin)
     has_serial_access = True if is_windows() else (priv.has_dialout or priv.is_root_or_admin)
 
     from core.config import settings

@@ -17,22 +17,35 @@ Industrial operational tools for commissioning engineers:
 from __future__ import annotations
 
 import asyncio
+import math
 import struct
 import time
+import uuid
 import weakref
-from typing import Any, Optional
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, AsyncIterator, Iterable, Iterator, Optional
 
 from core import resource_guard
 from core.audit_journal import audit_journal
-from core.bacnet_objects import canonical_type, normalize_object
+from core.bacnet_objects import canonical_type, normalize_object, split_identifier
 from core.logger import logger
 from core.safe_mode import safe_mode
 from core.simulator import simulator
+from scanners.bacnet_client import parse_binary
 
 log = logger.getChild("field_tools")
 
 
 # ── Modbus Conversions & Decoders ─────────────────────────────────────────────
+
+def _finite(value: float, digits: int) -> Optional[float]:
+    """
+    Valore pronto per la risposta JSON: None per NaN e infinito (il «dato non
+    disponibile» di molti contatori) e cifre significative, non decimali, così
+    che le misure piccole non diventino zero.
+    """
+    return float(f"{value:.{digits}g}") if math.isfinite(value) else None
+
 
 def decode_modbus_value(registers: list[int]) -> dict[str, Any]:
     """
@@ -68,13 +81,13 @@ def decode_modbus_value(registers: list[int]) -> dict[str, Any]:
 
         try:
             # Big-Endian (ABCD)
-            result["float32_be"] = round(struct.unpack(">f", raw_be)[0], 4)
+            result["float32_be"] = _finite(struct.unpack(">f", raw_be)[0], 7)
         except Exception:
             pass
 
         try:
             # Word-Swapped (CDAB)
-            result["float32_le"] = round(struct.unpack(">f", raw_le)[0], 4)
+            result["float32_le"] = _finite(struct.unpack(">f", raw_le)[0], 7)
         except Exception:
             pass
 
@@ -93,7 +106,7 @@ def decode_modbus_value(registers: list[int]) -> dict[str, Any]:
         r3 = registers[3] & 0xFFFF
         raw_64 = struct.pack(">HHHH", r0, r1, r2, r3)
         try:
-            result["float64_be"] = round(struct.unpack(">d", raw_64)[0], 6)
+            result["float64_be"] = _finite(struct.unpack(">d", raw_64)[0], 15)
         except Exception:
             pass
         try:
@@ -104,77 +117,105 @@ def decode_modbus_value(registers: list[int]) -> dict[str, Any]:
     return result
 
 
+#: Interi supportati in scrittura: formato struct, minimo, massimo.
+_INT_TYPES = {
+    "uint16": (">H", 0, 0xFFFF), "int16": (">h", -0x8000, 0x7FFF),
+    "uint32": (">I", 0, 0xFFFFFFFF), "int32": (">i", -0x80000000, 0x7FFFFFFF),
+    "int64": (">q", -(1 << 63), (1 << 63) - 1),
+}
+_FLOAT_TYPES = {"float32": ">f", "float64": ">d"}
+_TYPE_ALIASES = {"float": "float32", "double": "float64", "coil": "bool"}
+
+
 def encode_modbus_value(val: Any, data_type: str = "uint16") -> list[int]:
     """
     Encodes a user value (int, float, bool) into a list of 16-bit register values.
-    Supported types: 'uint16', 'int16', 'uint32', 'uint32_be', 'uint32_le', 'int32',
-    'int32_be', 'int32_le', 'float32', 'float32_be', 'float32_le', 'float64',
-    'float64_be', 'int64', 'bool'.
+    Supported types: 'uint16', 'int16', 'uint32', 'int32', 'int64', 'float32',
+    'float64', 'bool'; suffix '_be' (default) or '_le' / '_swapped' / '_cdab' for
+    word-swapped 32-bit values.
+
+    Solleva `ValueError` se il valore non è rappresentabile: troncarlo
+    scriverebbe in campo un numero diverso da quello chiesto dall'operatore.
     """
-    data_type = (data_type or "uint16").lower()
+    name = (data_type or "uint16").strip().lower()
+    base, _, order = name.partition("_")
+    base = _TYPE_ALIASES.get(base, base)
+    swapped = order in ("le", "swapped", "cdab")
+    if order and not swapped and order != "be" or swapped and not base.endswith("32"):
+        raise ValueError(f"Tipo dato non supportato: {data_type!r}.")
 
-    if data_type in ("bool", "coil"):
-        return [1 if bool(val) else 0]
+    if base == "bool":
+        return [int(parse_binary(val))]
 
-    if data_type == "int16":
-        ival = int(val)
-        return [ival & 0xFFFF]
+    if base in _FLOAT_TYPES:
+        try:
+            number = float(val)
+            packed = struct.pack(_FLOAT_TYPES[base], number)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{val!r} non è un valore {base} valido.") from None
+        if not math.isfinite(number):
+            raise ValueError(f"{val!r} non è un valore {base} valido.")
+    elif base in _INT_TYPES:
+        fmt, low, high = _INT_TYPES[base]
+        try:
+            integer = int(val)
+            exact = isinstance(val, str) or integer == val
+        except (TypeError, ValueError, OverflowError):
+            exact = False
+        if not exact:
+            raise ValueError(f"{val!r} non è un numero intero.")
+        if not low <= integer <= high:
+            raise ValueError(f"{integer} è fuori dal campo {base} ({low}..{high}).")
+        packed = struct.pack(fmt, integer)
+    else:
+        raise ValueError(f"Tipo dato non supportato: {data_type!r}.")
 
-    if data_type in ("uint32", "uint32_be"):
-        ival = int(val)
-        return list(struct.unpack(">HH", struct.pack(">I", ival & 0xFFFFFFFF)))
+    words = list(struct.unpack(f">{len(packed) // 2}H", packed))
+    return words[::-1] if swapped else words
 
-    if data_type in ("uint32_le", "uint32_swapped", "uint32_cdab"):
-        ival = int(val)
-        r0, r1 = struct.unpack(">HH", struct.pack(">I", ival & 0xFFFFFFFF))
-        return [r1, r0]
 
-    if data_type in ("int32", "int32_be"):
-        ival = int(val)
-        return list(struct.unpack(">HH", struct.pack(">i", ival)))
+def _plan_modbus_write(function_code: int, values: Optional[list[Any]], data_type: str) -> tuple[int, list[Any]]:
+    """
+    Function code e dati da trasmettere. Tutto ciò che è ambiguo o non
+    rappresentabile viene rifiutato qui, prima di toccare registro manovre e bus.
+    """
+    if not values:
+        raise ValueError("Specificare almeno un valore da scrivere.")
+    if function_code in (5, 15):
+        if function_code == 5 and len(values) > 1:
+            raise ValueError("FC05 scrive una sola bobina: usare FC15 per più valori.")
+        return function_code, [parse_binary(v) for v in values]
+    if function_code in (6, 16):
+        if function_code == 6 and len(values) > 1:
+            raise ValueError("FC06 scrive un solo registro: usare FC16 per più valori.")
+        registers = [word for v in values for word in encode_modbus_value(v, data_type)]
+        return (16 if len(registers) > 1 else function_code), registers
+    raise ValueError(f"Function code Modbus non supportato per scrittura: FC{function_code}.")
 
-    if data_type in ("int32_le", "int32_swapped", "int32_cdab"):
-        ival = int(val)
-        r0, r1 = struct.unpack(">HH", struct.pack(">i", ival))
-        return [r1, r0]
 
-    if data_type in ("float", "float32", "float32_be"):
-        fval = float(val)
-        b = struct.pack(">f", fval)
-        r0, r1 = struct.unpack(">HH", b)
-        return [r0, r1]
-
-    if data_type in ("float32_swapped", "float32_le", "float_cdab"):
-        fval = float(val)
-        b = struct.pack(">f", fval)
-        r0, r1 = struct.unpack(">HH", b)
-        return [r1, r0]
-
-    if data_type in ("float64", "double", "float64_be"):
-        fval = float(val)
-        return list(struct.unpack(">HHHH", struct.pack(">d", fval)))
-
-    if data_type in ("int64", "int64_be"):
-        ival = int(val)
-        return list(struct.unpack(">HHHH", struct.pack(">q", ival)))
-
-    # Default uint16
-    return [int(val) & 0xFFFF]
+def _read_back(client: Any, function_code: int, address: int, count: int, slave_id: int) -> Optional[list[Any]]:
+    """Rilegge quanto appena scritto; None se il dispositivo non lo consente."""
+    read = client.read_coils if function_code in (5, 15) else client.read_holding_registers
+    try:
+        rr = read(address=address, count=count, device_id=slave_id)
+        if rr.isError():
+            return None
+        return [bool(b) for b in rr.bits[:count]] if function_code in (5, 15) else list(rr.registers)
+    except Exception as exc:
+        log.debug("Rilettura dopo scrittura non riuscita: %s", exc)
+        return None
 
 
 # ── Accesso serializzato al bus ───────────────────────────────────────────────
 
-#: Prefisso di sessione dei servizi che leggono tramite questo modulo (e quindi
-#: già serializzati da `_endpoint_lock`): la loro rivendicazione della porta
-#: esclude le scansioni, non le letture puntuali.
-SHARED_READER_PREFIX = "trend:"
+SHARED_READER_PREFIX = resource_guard.SHARED_READER_PREFIX
 
 _endpoint_locks: "weakref.WeakKeyDictionary[Any, dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
 
 
 def _endpoint_lock(protocol: str, port: Optional[str], ip: Optional[str], tcp_port: int) -> asyncio.Lock:
     """Un solo dialogo alla volta per porta seriale o gateway TCP."""
-    key = f"tcp:{ip}:{tcp_port}" if protocol.lower() == "tcp" and ip else f"serial:{port}"
+    key = f"tcp:{ip}:{tcp_port}" if protocol.lower() == "tcp" and ip else resource_guard.serial_resource(port)
     locks = _endpoint_locks.setdefault(asyncio.get_running_loop(), {})
     return locks.setdefault(key, asyncio.Lock())
 
@@ -188,6 +229,51 @@ def _serial_port_busy(protocol: str, port: Optional[str]) -> Optional[str]:
         return None
     return (f"Porta {port} in uso da «{holder.label}»: due master sullo stesso bus "
             "falserebbero entrambe le letture. Attendi il termine o arresta l'operazione.")
+
+
+@asynccontextmanager
+async def bus_access(protocol: str, port: Optional[str], ip: Optional[str] = None,
+                     tcp_port: int = 502) -> AsyncIterator[Optional[str]]:
+    """
+    Riserva l'endpoint per un dialogo. Restituisce il motivo se la porta è di
+    una scansione; altrimenti la rivendica, così che nel frattempo una scansione
+    non possa partire sullo stesso bus.
+    """
+    port = (port or "").strip() or None
+    async with _endpoint_lock(protocol, port, ip, tcp_port):
+        # Controllo dopo l'attesa: nel frattempo può essere partita una scansione.
+        busy = _serial_port_busy(protocol, port)
+        if busy or protocol.lower() == "tcp" or not port:
+            yield busy
+            return
+        resource = resource_guard.serial_resource(port)
+        owner = f"{SHARED_READER_PREFIX}punto:{uuid.uuid4().hex}"
+        # Se la porta è già di un registratore trend, resta sua.
+        mine = resource_guard.claim_for(resource) is None
+        if mine:
+            resource_guard.acquire(resource, owner, "Lettura o comando puntuale")
+        try:
+            yield None
+        finally:
+            if mine:
+                resource_guard.release_if_owner(resource, owner)
+
+
+@contextmanager
+def hold_ports(ports: Iterable[str], label: str) -> Iterator[None]:
+    """
+    Riserva le porte seriali per una serie di letture. Solleva
+    `ResourceBusyError` se una è di una scansione; un lettore già attivo la condivide.
+    """
+    owner = f"{SHARED_READER_PREFIX}{uuid.uuid4().hex}"
+    try:
+        for resource in {resource_guard.serial_resource(p) for p in ports}:
+            holder = resource_guard.claim_for(resource)
+            if holder is None or not holder.session_id.startswith(SHARED_READER_PREFIX):
+                resource_guard.acquire(resource, owner, label)
+        yield
+    finally:
+        resource_guard.release_session(owner)
 
 
 # ── Modbus Quick Commander Execution ──────────────────────────────────────────
@@ -251,13 +337,11 @@ async def modbus_quick_read(
             "error": None,
         }
 
-    busy = _serial_port_busy(protocol, port)
-    if busy:
-        return {"success": False, "status": "busy", "error": busy, "elapsed_ms": 0.0}
-
     # pymodbus sincrono: eseguito sull'event loop fermava WebSocket e API per
     # tutta la durata del timeout, a ogni lettura.
-    async with _endpoint_lock(protocol, port, ip, tcp_port):
+    async with bus_access(protocol, port, ip, tcp_port) as busy:
+        if busy:
+            return {"success": False, "status": "busy", "error": busy, "elapsed_ms": 0.0}
         return await asyncio.to_thread(
             _modbus_read_blocking, protocol, port, baudrate, parity, stopbits,
             ip, tcp_port, slave_id, function_code, address, count, timeout,
@@ -403,18 +487,18 @@ async def modbus_quick_write(
     Scrive registri o coil (FC05/06/15/16) serializzando l'accesso all'endpoint
     con le letture in corso (Registratore Trend, prove di collaudo, Watch List).
     """
-    if not simulator.is_active:
-        busy = _serial_port_busy(protocol, port)
+    args = (protocol, port, baudrate, parity, stopbits, ip, tcp_port, slave_id,
+            function_code, address, values, data_type, timeout)
+    if simulator.is_active:
+        return _modbus_quick_write_unlocked(*args)
+    async with bus_access(protocol, port, ip, tcp_port) as busy:
         if busy:
             return {"success": False, "status": "busy", "error": busy, "elapsed_ms": 0.0}
-    async with _endpoint_lock(protocol, port, ip, tcp_port):
-        return await _modbus_quick_write_unlocked(
-            protocol, port, baudrate, parity, stopbits, ip, tcp_port, slave_id,
-            function_code, address, values, data_type, timeout,
-        )
+        # Come le letture: pymodbus sincrono non deve fermare l'event loop.
+        return await asyncio.to_thread(_modbus_quick_write_unlocked, *args)
 
 
-async def _modbus_quick_write_unlocked(
+def _modbus_quick_write_unlocked(
     protocol: str = "rtu",
     port: Optional[str] = None,
     baudrate: int = 9600,
@@ -437,17 +521,15 @@ async def _modbus_quick_write_unlocked(
     FC 16: Write Multiple Holding Registers
     """
     t0 = time.monotonic()
-    values = values or [0]
-
-    # Convert user values if encoded type specified
-    if function_code in (6, 16) and len(values) == 1 and data_type in ("int16", "float32", "float32_swapped"):
-        encoded_registers = encode_modbus_value(values[0], data_type)
-        if len(encoded_registers) > 1:
-            function_code = 16
-        values = encoded_registers
+    try:
+        function_code, values = _plan_modbus_write(function_code, values, data_type)
+    except ValueError as exc:
+        return {"success": False, "status": "error", "error": str(exc), "elapsed_ms": 0.0}
 
     # Safe Mode Interlock
-    if not simulator.is_active and not safe_mode.is_armed:
+    # Un'unica istantanea: la finestra può scadere fra il controllo e la firma.
+    interlock = safe_mode.get_status()
+    if not simulator.is_active and not interlock["armed"]:
         return {
             "success": False,
             "status": "safe_mode_locked",
@@ -455,8 +537,8 @@ async def _modbus_quick_write_unlocked(
             "elapsed_ms": 0.0,
         }
 
-    operator = safe_mode.operator or ("simulator" if simulator.is_active else "field_technician")
-    job_order = safe_mode.job_order or "N/A"
+    operator = interlock["operator"] or ("simulator" if simulator.is_active else "field_technician")
+    job_order = interlock["job_order"] or "N/A"
     target = {
         "protocol": protocol,
         "port": port,
@@ -479,16 +561,17 @@ async def _modbus_quick_write_unlocked(
 
     # Se il simulatore è attivo
     if simulator.is_active:
+        sim_slave = simulator.resolve_slave(slave_id, ip if protocol.lower() == "tcp" else None)
         if function_code == 5:
-            simulator.write_modbus_coil(slave_id, address, bool(values[0]))
+            simulator.write_modbus_coil(sim_slave, address, bool(values[0]))
         elif function_code == 15:
             for i, val in enumerate(values):
-                simulator.write_modbus_coil(slave_id, address + i, bool(val))
+                simulator.write_modbus_coil(sim_slave, address + i, bool(val))
         elif function_code == 6:
-            simulator.write_modbus_register(slave_id, address, int(values[0]))
+            simulator.write_modbus_register(sim_slave, address, int(values[0]))
         elif function_code == 16:
             for i, val in enumerate(values):
-                simulator.write_modbus_register(slave_id, address + i, int(val))
+                simulator.write_modbus_register(sim_slave, address + i, int(val))
 
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         audit_journal.record_result(
@@ -597,38 +680,14 @@ async def _modbus_quick_write_unlocked(
                 "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
             }
 
-        wr = None
         if function_code == 5:
-            wr = client.write_coil(address=address, value=bool(values[0]), device_id=slave_id)
+            wr = client.write_coil(address=address, value=values[0], device_id=slave_id)
         elif function_code == 6:
-            wr = client.write_register(address=address, value=int(values[0]) & 0xFFFF, device_id=slave_id)
+            wr = client.write_register(address=address, value=values[0], device_id=slave_id)
         elif function_code == 15:
-            coil_bools = [bool(v) for v in values]
-            wr = client.write_coils(address=address, values=coil_bools, device_id=slave_id)
-        elif function_code == 16:
-            reg_ints = [int(v) & 0xFFFF for v in values]
-            wr = client.write_registers(address=address, values=reg_ints, device_id=slave_id)
+            wr = client.write_coils(address=address, values=values, device_id=slave_id)
         else:
-            err_msg = f"Function code Modbus non supportato per scrittura: FC{function_code}."
-            audit_journal.record_result(
-                intent_id=intent_id,
-                action=f"modbus_write_fc{function_code:02d}",
-                protocol=f"modbus_{protocol.lower()}",
-                target=target,
-                status="error",
-                value_requested=values,
-                operator=operator,
-                job_order=job_order,
-                elapsed_ms=round((time.monotonic() - t0) * 1000, 1),
-                error=err_msg,
-            )
-            return {
-                "success": False,
-                "status": "error",
-                "audit_id": intent_id,
-                "error": err_msg,
-                "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
-            }
+            wr = client.write_registers(address=address, values=values, device_id=slave_id)
 
         if wr.isError():
             err_msg = f"Eccezione Modbus durante la forzatura: {wr}"
@@ -652,6 +711,16 @@ async def _modbus_quick_write_unlocked(
                 "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
             }
 
+        # Il Registro Manovre certifica il valore riletto dal dispositivo, non
+        # quello richiesto: un regolatore può accettare la scrittura e limitarla.
+        verified = _read_back(client, function_code, address, len(values), slave_id)
+        if verified is None:
+            outcome = "accettata; rilettura non disponibile"
+        elif verified == values:
+            outcome = "completata e verificata in rilettura"
+        else:
+            outcome = f"accettata, ma in rilettura il valore è {verified}"
+
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         audit_journal.record_result(
             intent_id=intent_id,
@@ -660,7 +729,7 @@ async def _modbus_quick_write_unlocked(
             target=target,
             status="success",
             value_requested=values,
-            value_verified=values,
+            value_verified=verified,
             operator=operator,
             job_order=job_order,
             elapsed_ms=elapsed,
@@ -673,10 +742,11 @@ async def _modbus_quick_write_unlocked(
             "function_code": function_code,
             "address": address,
             "written_values": values,
+            "verified_values": verified,
             "registers_written": len(values),
             "simulated": False,
             "elapsed_ms": elapsed,
-            "message": f"Forzatura FC{function_code:02d} completata con successo su slave #{slave_id}.",
+            "message": f"Forzatura FC{function_code:02d} su slave #{slave_id} {outcome}.",
             "error": None,
         }
 
@@ -732,7 +802,8 @@ async def bacnet_point_override(
     is_sim = simulator.is_active and (device_id in (1001, 1002))
 
     # Safe Mode Interlock
-    if not is_sim and not safe_mode.is_armed:
+    interlock = safe_mode.get_status()
+    if not is_sim and not interlock["armed"]:
         return {
             "success": False,
             "status": "safe_mode_locked",
@@ -740,8 +811,8 @@ async def bacnet_point_override(
             "elapsed_ms": 0.0,
         }
 
-    operator = safe_mode.operator or ("simulator" if is_sim else "field_technician")
-    job_order = safe_mode.job_order or "N/A"
+    operator = interlock["operator"] or ("simulator" if is_sim else "field_technician")
+    job_order = interlock["job_order"] or "N/A"
     action_name = "bacnet_relinquish" if is_relinquish else "bacnet_override"
     target = {
         "device_id": device_id,
@@ -763,7 +834,17 @@ async def bacnet_point_override(
     # Gestione device simulato in Demo Mode
     if is_sim:
         target_val = None if is_relinquish else value
-        simulator.override_bacnet_point(device_id, object_type, instance, target_val, priority)
+        known = next((o for o in simulator.get_bacnet_objects(device_id)
+                      if split_identifier(o["identifier"]) == (canonical_type(object_type), instance)), None)
+        if known is None:
+            err_msg = f"Oggetto {object_type}:{instance} non trovato su dispositivo simulato #{device_id}."
+            audit_journal.record_result(
+                intent_id=intent_id, action=action_name, protocol="bacnet_ip", target=target, status="error",
+                value_requested=target_val, operator=operator, job_order=job_order, error=err_msg,
+            )
+            return {"success": False, "status": "error", "audit_id": intent_id, "device_id": device_id,
+                    "error": err_msg, "simulated": True, "elapsed_ms": 0.0}
+        simulator.override_bacnet_point(device_id, known["identifier"].split(":")[0], instance, target_val, priority)
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         action_desc = f"Relinquish (rilascio priorità {priority})" if is_relinquish else f"Forzatura a {value} (priorità {priority})"
         audit_journal.record_result(
@@ -861,6 +942,15 @@ async def bacnet_point_override(
                 None if is_relinquish else value,
                 priority=priority, timeout=timeout,
             )
+            # Con una priorità superiore attiva la scrittura è accettata ma il
+            # punto non si muove: si registra ciò che il dispositivo dichiara.
+            try:
+                verified = await client.read_present_value(target_addr, object_type, instance, timeout=timeout)
+                if not isinstance(verified, (bool, int, float, str)):
+                    verified = str(verified)
+            except Exception as exc:
+                log.debug("Rilettura dopo forzatura non riuscita: %s", exc)
+                verified = None
 
         elapsed = round((time.monotonic() - t0) * 1000, 1)
         action_desc = f"Relinquish priorità {priority}" if is_relinquish else f"Forzatura a '{value}' (priorità {priority})"
@@ -871,7 +961,7 @@ async def bacnet_point_override(
             target=target,
             status="success",
             value_requested=None if is_relinquish else value,
-            value_verified=None if is_relinquish else value,
+            value_verified=verified,
             operator=operator,
             job_order=job_order,
             elapsed_ms=elapsed,
@@ -891,7 +981,9 @@ async def bacnet_point_override(
             "relinquished": is_relinquish,
             "simulated": False,
             "elapsed_ms": elapsed,
-            "message": f"Comando BACnet {action_desc} inviato con successo a {target_addr}.",
+            "verified_value": verified,
+            "message": f"Comando BACnet {action_desc} accettato da {target_addr}; "
+                       + (f"valore attuale: {verified}." if verified is not None else "rilettura non disponibile."),
             "error": None,
         }
 
@@ -1083,6 +1175,7 @@ async def modbus_benchmark(
     errors: list[str] = []
     success_count = 0
     fail_count = 0
+    blocked = ""
 
     t_start = time.monotonic()
 
@@ -1105,8 +1198,10 @@ async def modbus_benchmark(
             success_count += 1
             latencies.append(float(res.get("elapsed_ms", 0.0)))
         else:
+            if res.get("status") == "busy":
+                blocked = res["error"]
+                break
             fail_count += 1
-            latencies.append(round(timeout * 1000, 1))
             err = res.get("error") or "Timeout / Eccezione"
             if err not in errors:
                 errors.append(err)
@@ -1126,6 +1221,22 @@ async def modbus_benchmark(
         jitter = round(variance ** 0.5, 1)
     else:
         min_lat = max_lat = avg_lat = jitter = 0.0
+
+    # Un'eccezione Modbus è una risposta: il cavo funziona, è la richiesta a non
+    # piacere al dispositivo. Lo stesso vale per una porta che non si apre.
+    refused = next((e for e in errors if e.startswith(("Risposta di eccezione Modbus: ExceptionResponse",
+                                                       "Impossibile stabilire", "Specificare", "Libreria"))), "")
+    if not success_count and (blocked or refused):
+        errors = errors or [blocked]
+        return {
+            "success": False, "protocol": protocol.lower(),
+            "target": {"port": port, "ip": ip, "slave_id": slave_id, "baudrate": baudrate, "iterations": iterations},
+            "iterations": iterations, "success_count": 0, "fail_count": fail_count, "packet_error_rate_pct": 0.0,
+            "min_latency_ms": 0.0, "max_latency_ms": 0.0, "avg_latency_ms": 0.0, "jitter_ms": 0.0,
+            "rating": "NOT_EXECUTED", "rating_label": "NON ESEGUITO",
+            "diagnosis": f"Nessun giudizio sulla linea: {blocked or refused}",
+            "latencies": [], "errors": errors, "total_elapsed_ms": total_elapsed,
+        }
 
     # Diagnosi e Verdetto Ingegneristico
     if fer_pct == 0.0:

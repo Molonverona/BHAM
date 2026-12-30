@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import platform
+import time
 from typing import TYPE_CHECKING
 
 from core.logger import logger
 from core.priv_check import has_cap_net_raw
-from data.models import IPHost, ScanStatus
+from core.oui_lookup import get_vendor_by_mac
+from data.models import ScanStatus
 from data.state import state
 from scanners.base import BaseScanner
 
@@ -54,8 +56,8 @@ class IPSniffer(BaseScanner):
         if not has_cap_net_raw():
             if _SYSTEM == "Windows":
                 advice = (
-                    "L'ARP Sniffer richiede i privilegi di Amministratore su Windows. "
-                    "Riesegui BHAM con 'Esegui come amministratore'."
+                    "Npcap manca oppure è riservato agli amministratori. Installalo da "
+                    "Impostazioni › Diagnostica, o avvia BHAM con 'Esegui come amministratore'."
                 )
             else:
                 import sys
@@ -90,7 +92,8 @@ class IPSniffer(BaseScanner):
             req.duration,
         )
 
-        seen: dict[str, IPHost] = {}
+        # Anche il MAC nella chiave: due nodi con lo stesso IP sono il guasto da trovare.
+        seen: dict[tuple[str, str], float] = {}
 
         def _packet_callback(pkt) -> None:
             try:
@@ -99,11 +102,13 @@ class IPSniffer(BaseScanner):
                     arp = pkt[ARP]
                     ip = arp.psrc
                     mac = arp.hwsrc
-                    if ip and ip != "0.0.0.0" and ip not in seen:
-                        host = IPHost(ip=ip, mac=mac)
-                        seen[ip] = host
-                        state.upsert_ip_host(host)
-                        log.info("  ✓ ARP host: %s  MAC: %s", ip, mac)
+                    now = time.monotonic()
+                    # Si registrano anche le ripetizioni (una al secondo): due MAC che
+                    # si alternano sono un conflitto, due MAC in successione forse no.
+                    if ip and ip != "0.0.0.0" and now - seen.get((ip, mac), -1.0) >= 1.0:
+                        seen[(ip, mac)] = now
+                        if state.record_arp(ip, mac, get_vendor_by_mac(mac)):
+                            log.info("  ✓ ARP host: %s  MAC: %s", ip, mac)
             except Exception as exc:
                 log.debug("ARP callback error: %s", exc)
 
@@ -114,12 +119,15 @@ class IPSniffer(BaseScanner):
                 kw: dict = {
                     "filter": "arp",
                     "prn": _packet_callback,
-                    "timeout": req.duration,
                     "store": False,
+                    "stop_filter": lambda _pkt: self.is_aborted(),
                 }
                 if req.iface:
                     kw["iface"] = req.iface
-                sniff(**kw)
+                # Finestre brevi: su una rete muta `stop_filter` non viene mai chiamato.
+                deadline = time.monotonic() + req.duration
+                while not self.is_aborted() and (left := deadline - time.monotonic()) > 0:
+                    sniff(timeout=min(1.0, left), **kw)
                 return None
             except PermissionError as exc:
                 msg = f"Raw socket negato dal kernel: {exc}"
@@ -146,8 +154,8 @@ class IPSniffer(BaseScanner):
 
         state.update_session(
             self.session_id,
-            found_devices=len(seen),
+            found_devices=len({ip for ip, _ in seen}),
             progress_pct=100.0,
         )
-        log.info("ARP sniff finished – %d host(s) discovered.", len(seen))
+        log.info("ARP sniff finished – %d host(s) discovered.", len({ip for ip, _ in seen}))
         state.finish_session(self.session_id, ScanStatus.COMPLETED)

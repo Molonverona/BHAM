@@ -54,6 +54,16 @@ def is_portable() -> bool:
     return False
 
 
+def _override_dir(name: str = "") -> Path | None:
+    """Cartella scelta con BHAM_DATA_DIR: raccoglie tutto ciò che BHAM scrive."""
+    base = os.environ.get("BHAM_DATA_DIR")
+    if not base:
+        return None
+    d = Path(base).expanduser().resolve() / name
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_data_dir() -> Path:
     """
     Return the writable directory for dynamic user data (sessions, custom profiles, audit logs).
@@ -62,6 +72,8 @@ def get_data_dir() -> Path:
       - Windows: %LOCALAPPDATA%/BHAM
       - Linux: ~/.local/share/bham or XDG_DATA_HOME/bham
     """
+    if override := _override_dir():
+        return override
     if is_portable():
         data_dir = get_executable_dir() / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -93,6 +105,8 @@ def get_data_dir() -> Path:
 
 def get_sessions_dir() -> Path:
     """Return the directory where scan sessions and historical snapshots are saved."""
+    if override := _override_dir("sessions"):
+        return override
     exe_dir = get_executable_dir()
     if (exe_dir / "sessions").is_dir() or is_portable():
         d = exe_dir / "sessions"
@@ -105,6 +119,8 @@ def get_sessions_dir() -> Path:
 
 def get_logs_dir() -> Path:
     """Return the directory where logs are written."""
+    if override := _override_dir("logs"):
+        return override
     exe_dir = get_executable_dir()
     if (exe_dir / "logs").is_dir() or is_portable():
         d = exe_dir / "logs"

@@ -20,6 +20,7 @@ from data.models import (
     IPHost,
     KNXDevice,
     KNXTelegram,
+    MacClaim,
     ModbusDevice,
     ScanSession,
     ScanStatus,
@@ -117,6 +118,11 @@ class AppState:
         self._notify({"event": "session_update", "session": payload})
 
     def finish_session(self, session_id: str, status: ScanStatus = ScanStatus.COMPLETED) -> None:
+        from scanners.base import session_aborted
+        # Una scansione interrotta non è completa: chi la rilegge deve sapere
+        # che l'inventario è parziale.
+        if status == ScanStatus.COMPLETED and session_aborted(session_id):
+            status = ScanStatus.ABORTED
         self.update_session(
             session_id,
             status=status,
@@ -129,23 +135,71 @@ class AppState:
 
     # ── Device upserts ───────────────────────────────────────────────────────
 
-    def upsert_modbus(self, device: ModbusDevice) -> None:
+    @staticmethod
+    def modbus_key(device: ModbusDevice) -> str:
+        """
+        Endpoint e slave. La porta TCP compare solo se non è la 502: un gateway
+        espone una linea seriale per porta, con gli stessi indirizzi slave.
+        """
         port = device.serial_params.port if device.serial_params else (device.ip or "tcp")
-        key = f"{port}-{device.slave_id}"
+        if device.ip and not device.serial_params and device.tcp_port != 502:
+            port = f"{port}:{device.tcp_port}"
+        return f"{port}-{device.slave_id}"
+
+    @staticmethod
+    def _inherit(device: Any, known: Any, *details: str) -> None:
+        """
+        Una nuova scansione aggiorna ciò che il bus dichiara, non cancella ciò
+        che ha scritto il tecnico né i dettagli che la scansione non rilegge.
+        """
+        if known is None or known is device:
+            return
+        if device.commissioning_status is None:
+            for name in ("commissioning_status", "commissioning_notes", "commissioned_by", "commissioned_at"):
+                setattr(device, name, getattr(known, name))
+        for name in details:
+            if not getattr(device, name):
+                setattr(device, name, getattr(known, name))
+
+    def upsert_modbus(self, device: ModbusDevice) -> None:
+        key = self.modbus_key(device)
         with self._state_lock:
+            self._inherit(device, self.modbus_devices.get(key), "registers", "vendor_name", "product_name",
+                          "model_name", "device_description")
             self.modbus_devices[key] = device
         self._notify({"event": "device_found", "protocol": "modbus", "device": device.model_dump(mode="json")})
 
     def upsert_bacnet(self, device: BACnetDevice) -> None:
         with self._state_lock:
+            known = self.bacnet_devices.get(device.device_id)
+            # Stesso ID a un altro indirizzo: è un altro apparato (o un duplicato).
+            if known is not None and known.address == device.address:
+                self._inherit(device, known, "object_list", "vendor_name", "model_name", "firmware_revision",
+                              "application_software_version")
             self.bacnet_devices[device.device_id] = device
-            self._bacnet_id_claims.setdefault(device.device_id, set()).add(device.address)
+            # Per i nodi MS/TP ascoltati si conosce il MAC, non il Device ID.
+            if device.protocol != Protocol.BACNET_MSTP:
+                self._bacnet_id_claims.setdefault(device.device_id, set()).add(device.address)
         self._notify({"event": "device_found", "protocol": "bacnet", "device": device.model_dump(mode="json")})
 
     def record_bacnet_id_claim(self, device_id: int, address: str) -> None:
         """Annota che `address` ha risposto all'I-Am con `device_id`."""
         with self._state_lock:
             self._bacnet_id_claims.setdefault(device_id, set()).add(address)
+
+    def forget_devices(self, modbus: Any = (), bacnet: Any = (), knx: Any = (), hosts: Any = ()) -> None:
+        """Rimuove dispositivi e relative rivendicazioni di indirizzo (fine Demo Mode)."""
+        with self._state_lock:
+            for key in modbus:
+                self.modbus_devices.pop(key, None)
+            for key in knx:
+                self.knx_devices.pop(key, None)
+            for device_id in bacnet:
+                self.bacnet_devices.pop(device_id, None)
+                self._bacnet_id_claims.pop(device_id, None)
+            for ip in hosts:
+                self.ip_hosts.pop(ip, None)
+                self._ip_mac_claims.pop(ip, None)
 
     def _conflicts_locked(self) -> dict[str, dict[str, list[str]]]:
         return {
@@ -161,6 +215,7 @@ class AppState:
     def upsert_knx(self, device: KNXDevice) -> None:
         key = f"{device.ip_address}:{device.individual_address}"
         with self._state_lock:
+            self._inherit(device, self.knx_devices.get(key))
             self.knx_devices[key] = device
         self._notify({"event": "device_found", "protocol": "knx", "device": device.model_dump(mode="json")})
 
@@ -169,10 +224,76 @@ class AppState:
             existing = self.ip_hosts.get(host.ip)
             if existing:
                 host.first_seen = existing.first_seen
+                self._inherit(host, existing)
+                if existing is not host:
+                    host.mac_claims = existing.mac_claims
             self.ip_hosts[host.ip] = host
-            if host.mac:
-                self._ip_mac_claims.setdefault(host.ip, set()).add(host.mac.lower().replace("-", ":"))
+            contested = self._claim_ip_locked(host, host) if host.mac else False
         self._notify({"event": "host_found", "host": host.model_dump(mode="json")})
+        if contested:
+            self._notify_ip_conflict(host)
+
+    def record_arp(self, ip: str, mac: str, vendor: Optional[str] = None) -> bool:
+        """
+        Annuncio ARP ascoltato. Le porte e i nomi già noti restano alla scheda che
+        li ha mostrati: non passano a un secondo MAC. True se la scheda è nuova.
+        """
+        with self._state_lock:
+            host = self.ip_hosts.get(ip)
+            seen = IPHost(ip=ip, mac=mac, vendor=vendor)
+            if host is None:
+                host = self.ip_hosts[ip] = seen
+            elif not host.mac:
+                host.mac, host.vendor = mac, vendor
+            known = len(host.mac_claims)
+            contested = self._claim_ip_locked(host, seen)
+            host.last_seen = seen.last_seen
+            new = len(host.mac_claims) > known
+        if new:
+            self._notify({"event": "host_found", "host": host.model_dump(mode="json")})
+        if contested:
+            self._notify_ip_conflict(host)
+        return new
+
+    def record_card(self, seen: IPHost, tested_ports: "tuple[int, ...]" = ()) -> None:
+        """Esito di un'interrogazione diretta alla sola scheda `seen.mac`."""
+        with self._state_lock:
+            host = self.ip_hosts.setdefault(seen.ip, seen)
+            mac = (seen.mac or "").lower().replace("-", ":")
+            before = next((c for c in host.mac_claims if c.mac == mac), None)
+            ports, services = (before.open_ports, before.services) if before else ([], {})
+            contested = self._claim_ip_locked(host, seen)
+            claim = next(c for c in host.mac_claims if c.mac == mac)
+            # Le porte provate valgono per ciò che si è visto ora; le altre restano.
+            claim.open_ports = sorted((set(ports) - set(tested_ports)) | set(seen.open_ports))
+            claim.services = {p: n for p, n in {**services, **seen.services}.items() if p in claim.open_ports}
+            host.last_seen = max(host.last_seen, seen.last_seen)
+        self._notify({"event": "host_found", "host": host.model_dump(mode="json")})
+        if contested:
+            self._notify_ip_conflict(host)
+
+    def _claim_ip_locked(self, host: IPHost, seen: IPHost) -> bool:
+        """Aggiorna la scheda `seen.mac` di `host`. True se è un nuovo contendente."""
+        mac = (seen.mac or "").lower().replace("-", ":")
+        self._ip_mac_claims.setdefault(host.ip, set()).add(mac)
+        claim = next((c for c in host.mac_claims if c.mac == mac), None)
+        new = claim is None
+        if claim is None:
+            claim = MacClaim(mac=mac, first_seen=seen.last_seen)
+            host.mac_claims = [*host.mac_claims, claim]
+        for name in ("vendor", "hostname", "hostname_source", "open_ports", "services", "response_time_ms"):
+            if getattr(seen, name):
+                setattr(claim, name, getattr(seen, name))
+        claim.last_seen = max(claim.last_seen, seen.last_seen)
+        claim.sightings += 1
+        return new and len(host.mac_claims) > 1
+
+    def _notify_ip_conflict(self, host: IPHost) -> None:
+        from core.logger import logger
+        logger.warning("IP %s: rispondono %d MAC diversi (%s)", host.ip, len(host.mac_claims),
+                       ", ".join(c.mac for c in host.mac_claims))
+        self._notify({"event": "ip_conflict", "ip": host.ip,
+                      "claims": [c.model_dump(mode="json") for c in host.mac_claims]})
 
     def update_bus_health(self, health: BusHealth) -> None:
         with self._state_lock:
@@ -304,6 +425,7 @@ class AppState:
             self.bacnet_devices.clear()
             self.knx_devices.clear()
             self.ip_hosts.clear()
+            self.bus_health = None
             conflicts = snap.get("address_conflicts") or {}
             self._bacnet_id_claims = {
                 int(k): set(v) for k, v in (conflicts.get("bacnet_ids") or {}).items() if str(k).isdigit()
@@ -321,8 +443,7 @@ class AppState:
             for d in snap.get("modbus_devices", []):
                 try:
                     dev = ModbusDevice.model_validate(d)
-                    port = dev.serial_params.port if dev.serial_params else (dev.ip or "tcp")
-                    self.modbus_devices[f"{port}-{dev.slave_id}"] = dev
+                    self.modbus_devices[self.modbus_key(dev)] = dev
                 except Exception:
                     pass
 

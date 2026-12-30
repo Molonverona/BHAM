@@ -6,7 +6,7 @@
 
 set -e
 
-VERSION="${1:-1.5.0}"
+VERSION="${1:-1.6.1}"
 ARCH="amd64"
 PKG_NAME="bham_${VERSION}_${ARCH}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

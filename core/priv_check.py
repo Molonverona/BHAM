@@ -136,12 +136,27 @@ def _windows_has_npcap() -> bool:
     return any(os.path.isfile(c) for c in candidates)
 
 
+def windows_npcap_admin_only() -> bool:
+    """
+    True se Npcap cattura solo per gli amministratori. È un'opzione scelta in
+    installazione: di norma è spenta e l'ascolto funziona per ogni utente.
+    """
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Services\npcap\Parameters") as key:
+            return winreg.QueryValueEx(key, "AdminOnly")[0] != 0
+    except (ImportError, OSError):
+        return True
+
+
 def _windows_report() -> PrivReport:
     is_admin = _windows_is_admin()
     has_npcap = _windows_has_npcap()
+    can_sniff = has_npcap and (is_admin or not windows_npcap_admin_only())
     warnings: list[str] = []
 
-    if not is_admin:
+    if has_npcap and not can_sniff:
         warnings.append(
             "⚠️  ARP Sniffer richiede privilegi Administrator.\n"
             "   Riesegui BHAM come Amministratore:\n"
@@ -154,10 +169,9 @@ def _windows_report() -> PrivReport:
         warnings.append(
             "⚠️  Driver Npcap non rilevato su Windows (wpcap.dll mancante).\n"
             "   Lo sniffer di rete (ARP, L2) richiede Npcap per catturare i pacchetti.\n"
-            "   Scarica l'installer da https://npcap.com oppure usa il download companion."
+            "   Installalo da Impostazioni › Diagnostica, oppure con: bham --setup"
         )
 
-    can_sniff = is_admin and has_npcap
     return PrivReport(is_admin, can_sniff, True, warnings, has_npcap)
 
 
@@ -198,6 +212,12 @@ def check_privileges() -> PrivReport:
         fallback = PrivReport(False, False, False, [], False)
         _cached_report = fallback
         return fallback
+
+
+def forget_report() -> None:
+    """Dopo l'installazione di un driver il controllo va rifatto."""
+    global _cached_report
+    _cached_report = None
 
 
 def has_cap_net_raw() -> bool:

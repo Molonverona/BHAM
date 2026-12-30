@@ -18,6 +18,16 @@ eccezioni.
 
 from __future__ import annotations
 
+import atexit as _atexit
+import os as _os
+import shutil as _shutil
+import tempfile as _tempfile
+
+# Prima di importare BHAM: registro, archivio e log dei test restano fuori dai dati veri.
+if "BHAM_DATA_DIR" not in _os.environ:
+    _os.environ["BHAM_DATA_DIR"] = _tempfile.mkdtemp(prefix="bham_test_")
+    _atexit.register(_shutil.rmtree, _os.environ["BHAM_DATA_DIR"], ignore_errors=True)
+
 import asyncio
 import socket
 import sys

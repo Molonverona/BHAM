@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from core.bacnet_objects import normalize_objects, parse_status_flags
 from core.commissioning_store import CommissioningStore, store as default_store
-from data.models import Protocol
+from data.models import MacClaim, Protocol
 from data.state import AppState, state as default_state
 
 SEVERITIES = ("critical", "warning", "info")
@@ -64,14 +64,36 @@ def _duplicate_bacnet_ids(st: AppState, _: CommissioningStore) -> Iterator[Findi
             [f"BACnet #{device_id} @ {a}" for a in addresses])
 
 
+def _describe_claim(ip: str, c: MacClaim) -> str:
+    """Quello che distingue una scheda dall'altra: serve a trovarla in campo."""
+    parts = [f"{ip} – {c.mac}", c.vendor or "costruttore sconosciuto"]
+    if c.hostname:
+        parts.append(f"nome {c.hostname}")
+    parts.append(f"porte {', '.join(map(str, c.open_ports))}" if c.open_ports else "porte non rilevate")
+    seen = f"visto {_n(c.sightings, 'volta', 'volte')}, {c.first_seen.astimezone():%d/%m %H:%M:%S}"
+    return "; ".join([*parts, f"{seen} – {c.last_seen.astimezone():%H:%M:%S}"])
+
+
 @rule
 def _duplicate_ips(st: AppState, _: CommissioningStore) -> Iterator[Finding]:
     for ip, macs in st.address_conflicts()["ip_macs"].items():
+        host = st.ip_hosts.get(ip)
+        claims = sorted(host.mac_claims, key=lambda c: c.first_seen) if host else []
+        # Il primo si è rifatto vivo dopo il secondo: sono accesi insieme.
+        together = any(a.last_seen > b.first_seen for a, b in zip(claims, claims[1:]))
+        if len(claims) < 2 or together:  # sessioni salvate prima della 1.5: solo l'elenco dei MAC
+            severity, title = "critical", f"Conflitto IP su {ip}"
+            reading = "Il traffico finisce ora all'uno ora all'altro." if together else ""
+        else:
+            severity, title = "warning", f"Due MAC in momenti diversi su {ip}"
+            reading = ("Il primo non si è più visto dopo il secondo: può essere un apparato sostituito, "
+                       "un indirizzo riassegnato o un conflitto. Ripetere l'ascolto ARP con entrambi accesi.")
         yield _finding(
-            "IP-CONFLICT", "critical", "network",
-            f"Conflitto IP su {ip}", f"Lo stesso indirizzo è stato visto da {len(macs)} schede: {', '.join(macs)}.",
-            "Isolare i due nodi e correggere l'indirizzo statico, o escluderlo dal pool DHCP.",
-            [f"{ip} ({m})" for m in macs])
+            "IP-CONFLICT", severity, "network", title,
+            f"Per lo stesso indirizzo hanno risposto {len(macs)} schede: {', '.join(macs)}. {reading}".strip(),
+            "Isolare i nodi uno alla volta e correggere l'indirizzo statico, o escluderlo dal pool DHCP. "
+            "Escludere prima ridondanze volute (router o schede di rete in coppia).",
+            [_describe_claim(ip, c) for c in claims] if len(claims) > 1 else [f"{ip} ({m})" for m in macs])
 
 
 @rule
@@ -219,13 +241,25 @@ def _cleartext_services(st: AppState, _: CommissioningStore) -> Iterator[Finding
 # ── Trend e collaudo ──────────────────────────────────────────────────────────
 
 @rule
-def _trend_quality(_: AppState, store: CommissioningStore) -> Iterator[Finding]:
+def _trend_quality(st: AppState, store: CommissioningStore) -> Iterator[Finding]:
     campaigns = store.list_campaigns()
     if not campaigns:
         return
     latest = campaigns[0]
-    stats = store.point_stats(latest["id"])
-    points = {p["id"]: p for p in store.get_points(latest["id"])}
+    # L'archivio attraversa i cantieri: contano solo i dispositivi di questo.
+    here = {("bacnet", str(d.device_id)) for d in list(st.bacnet_devices.values())} | {
+        (str(d.ip or (d.serial_params.port if d.serial_params else "")), str(d.slave_id))
+        for d in list(st.modbus_devices.values())}
+
+    def known(spec: dict) -> bool:
+        if spec["protocol"] == "bacnet":
+            return ("bacnet", str(spec["device_id"])) in here
+        return (str(spec["ip"] if spec["protocol"] == "modbus_tcp" else spec["port"]), str(spec["slave_id"])) in here
+
+    points = {p["id"]: p for p in store.get_points(latest["id"]) if known(p["spec"])}
+    if not points:
+        return
+    stats = {pid: s for pid, s in store.point_stats(latest["id"]).items() if pid in points}
     poor = [f"{points[pid]['spec']['label']} – {s['availability_pct']:.1f}%"
             for pid, s in stats.items() if s["total"] >= 10 and s["availability_pct"] < 98.0]
     if poor:
@@ -252,12 +286,18 @@ def _commissioning_progress(st: AppState, _: CommissioningStore) -> Iterator[Fin
         + [(f"BACnet #{d.device_id}", d) for d in list(st.bacnet_devices.values())]
         + [(f"KNX {d.individual_address}", d) for d in list(st.knx_devices.values())]
     )
-    failed = [name for name, d in devices if d.commissioning_status == "failed"]
+    hosts = [(f"Host {h.ip}", h) for h in list(st.ip_hosts.values())]
+    reserve = [name for name, d in devices + hosts if d.commissioning_status == "warning"]
+    failed = [name for name, d in devices + hosts if d.commissioning_status == "failed"]
     pending = [name for name, d in devices if d.commissioning_status in (None, "", "pending")]
     if failed:
         yield _finding(
             "COM-FAILED", "critical", "commissioning", _n(len(failed), "dispositivo non conforme", "dispositivi non conformi"),
             "Hanno un esito di collaudo negativo.", "Risolvere la non conformità e ripetere la prova.", failed)
+    if reserve:
+        yield _finding(
+            "COM-RESERVE", "warning", "commissioning", _n(len(reserve), "dispositivo", "dispositivi") + " con riserva",
+            "Il collaudo è passato con osservazioni ancora aperte.", "Sciogliere la riserva e aggiornare l'esito.", reserve)
     if pending:
         yield _finding(
             "COM-PENDING", "info", "commissioning", _n(len(pending), "dispositivo", "dispositivi") + " ancora da collaudare",

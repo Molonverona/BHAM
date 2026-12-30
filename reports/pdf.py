@@ -11,7 +11,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape
 import warnings
 
 # ReportLab 4.2.5 triggers DeprecationWarning for ast.NameConstant on Python 3.12+
@@ -38,7 +37,7 @@ from core.config import settings
 from core.plant_doctor import diagnose
 from data.state import state
 from reports.common import (
-    RESULT_LABELS, SEVERITY_LABELS, format_services, pdf_text, register_fields, verdict_label,
+    RESULT_LABELS, SEVERITY_LABELS, format_services, host_identities, pdf_text, register_fields, verdict_label,
 )
 
 
@@ -197,15 +196,15 @@ def generate_pdf(filepath: str) -> str:
     meta_table_data = [
         [
             Paragraph("Sito / Impianto:", meta_label_style),
-            Paragraph(escape(site_name), meta_val_style),
+            Paragraph(pdf_text(site_name), meta_val_style),
             Paragraph("Data Generazione:", meta_label_style),
             Paragraph(now_str, meta_val_style),
         ],
         [
             Paragraph("Porta Seriale RS485:", meta_label_style),
-            Paragraph(f"{cfg.serial_port or 'Non configurata'} ({cfg.serial_baudrate if cfg else 9600} bps)" if cfg else "—", meta_val_style),
+            Paragraph(f"{pdf_text(cfg.serial_port or 'Non configurata')} ({cfg.serial_baudrate if cfg else 9600} bps)" if cfg else "—", meta_val_style),
             Paragraph("NIC Scansione Rete:", meta_label_style),
-            Paragraph(f"{cfg.scan_iface or 'Auto'} ({cfg.scan_ip or '—'})" if cfg else "—", meta_val_style),
+            Paragraph(f"{pdf_text(cfg.scan_iface or 'Auto')} ({cfg.scan_ip or '—'})" if cfg else "—", meta_val_style),
         ],
     ]
     meta_table = Table(meta_table_data, colWidths=[110, 150, 105, 150])
@@ -268,7 +267,7 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Costruttore / Modello", tbl_hdr_style),
         ]
         mb_rows = [mb_headers]
-        for d in sorted(state.modbus_devices.values(), key=lambda x: x.slave_id):
+        for d in sorted(list(state.modbus_devices.values()), key=lambda x: x.slave_id):
             endpoint = d.ip if d.ip else (d.serial_params.port if d.serial_params else "—")
             if d.ip and d.tcp_port:
                 endpoint = f"{d.ip}:{d.tcp_port}"
@@ -278,9 +277,9 @@ def generate_pdf(filepath: str) -> str:
             mb_rows.append([
                 Paragraph(str(d.slave_id), tbl_cell_bold),
                 Paragraph(d.protocol.value.replace("_", " ").upper(), tbl_cell_center),
-                Paragraph(endpoint, tbl_cell_style),
+                Paragraph(pdf_text(endpoint), tbl_cell_style),
                 Paragraph(resp_ms, tbl_cell_center),
-                Paragraph(escape(vendor_model), tbl_cell_style),
+                Paragraph(pdf_text(vendor_model), tbl_cell_style),
             ])
 
         col_w = [55, 80, 140, 75, 165]
@@ -314,13 +313,13 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Revisione FW", tbl_hdr_style),
         ]
         bn_rows = [bn_headers]
-        for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
+        for d in sorted(list(state.bacnet_devices.values()), key=lambda x: x.device_id):
             bn_rows.append([
                 Paragraph(str(d.device_id), tbl_cell_bold),
-                Paragraph(d.address, tbl_cell_style),
-                Paragraph(escape(d.vendor_name or "—"), tbl_cell_style),
-                Paragraph(escape(d.model_name or "—"), tbl_cell_style),
-                Paragraph(escape(d.firmware_revision or "—"), tbl_cell_center),
+                Paragraph(pdf_text(d.address), tbl_cell_style),
+                Paragraph(pdf_text(d.vendor_name or "—"), tbl_cell_style),
+                Paragraph(pdf_text(d.model_name or "—"), tbl_cell_style),
+                Paragraph(pdf_text(d.firmware_revision or "—"), tbl_cell_center),
             ])
 
         col_w = [65, 110, 125, 130, 85]
@@ -354,13 +353,13 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Medium", tbl_hdr_style),
         ]
         knx_rows = [knx_headers]
-        for k in sorted(state.knx_devices.values(), key=lambda x: x.individual_address):
+        for k in sorted(list(state.knx_devices.values()), key=lambda x: x.individual_address):
             knx_rows.append([
-                Paragraph(k.individual_address, tbl_cell_bold),
+                Paragraph(pdf_text(k.individual_address), tbl_cell_bold),
                 Paragraph(f"{k.ip_address}:{k.port}", tbl_cell_center),
-                Paragraph(k.device_name or "—", tbl_cell_style),
-                Paragraph(k.serial_number or "—", tbl_cell_center),
-                Paragraph(k.medium, tbl_cell_center),
+                Paragraph(pdf_text(k.device_name or "—"), tbl_cell_style),
+                Paragraph(pdf_text(k.serial_number or "—"), tbl_cell_center),
+                Paragraph(pdf_text(k.medium), tbl_cell_center),
             ])
 
         col_w = [85, 115, 150, 110, 55]
@@ -395,21 +394,20 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Latenza", tbl_hdr_style),
         ]
         ip_rows = [ip_headers]
-        for h in sorted(state.ip_hosts.values(), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
-            vendor_str = getattr(h, "vendor", "") or "—"
-            services_str = format_services(h.services) if h.services else (", ".join(str(p) for p in h.open_ports) if h.open_ports else "—")
-            latency_str = f"{round(h.response_time_ms, 1)} ms" if getattr(h, "response_time_ms", None) else "—"
-            hostname_str = h.hostname or "—"
-            if getattr(h, "hostname_source", None):
-                hostname_str = f"{h.hostname} ({h.hostname_source})"
-            ip_rows.append([
-                Paragraph(h.ip, tbl_cell_bold),
-                Paragraph(h.mac or "—", tbl_cell_center),
-                Paragraph(escape(vendor_str), tbl_cell_style),
-                Paragraph(escape(hostname_str), tbl_cell_style),
-                Paragraph(services_str, tbl_cell_style),
-                Paragraph(latency_str, tbl_cell_center),
-            ])
+        for h in sorted(list(state.ip_hosts.values()), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
+            identities = host_identities(h)
+            for card in identities:
+                services_str = format_services(card.services) or ", ".join(str(p) for p in card.open_ports) or "—"
+                hostname_str = f"{card.hostname} ({card.hostname_source})" if card.hostname_source else card.hostname or "—"
+                ip_label = f"{h.ip} – CONFLITTO" if len(identities) > 1 else h.ip
+                ip_rows.append([
+                    Paragraph(pdf_text(ip_label), tbl_cell_bold),
+                    Paragraph(pdf_text(card.mac or "—"), tbl_cell_center),
+                    Paragraph(pdf_text(card.vendor or "—"), tbl_cell_style),
+                    Paragraph(pdf_text(hostname_str), tbl_cell_style),
+                    Paragraph(pdf_text(services_str), tbl_cell_style),
+                    Paragraph(f"{round(card.response_time_ms, 1)} ms" if card.response_time_ms else "—", tbl_cell_center),
+                ])
 
         col_w = [80, 85, 95, 85, 120, 50]
         t_ip = Table(ip_rows, colWidths=col_w, repeatRows=1)
@@ -468,8 +466,8 @@ def generate_pdf(filepath: str) -> str:
     for n, depth in tree_walk:
         indent = "&nbsp;" * (depth * 5)
         prefix = "• " if depth else ""
-        sub = f" <font color='#64748B'>({escape(str(n.get('sublabel')))})</font>" if n.get("sublabel") else ""
-        label_html = f"{indent}{prefix}<b>{escape(str(n.get('label', '')))}</b>{sub}"
+        sub = f" <font color='#64748B'>({pdf_text(str(n.get('sublabel')))})</font>" if n.get("sublabel") else ""
+        label_html = f"{indent}{prefix}<b>{pdf_text(str(n.get('label', '')))}</b>{sub}"
 
         cat = n.get("category", "device")
         lvl_str = level_names.get(cat, f"Lvl {depth}")
@@ -479,7 +477,7 @@ def generate_pdf(filepath: str) -> str:
         topo_rows.append([
             Paragraph(label_html, tbl_cell_style),
             Paragraph(lvl_str, tbl_cell_center),
-            Paragraph(proto_str, tbl_cell_center),
+            Paragraph(pdf_text(proto_str), tbl_cell_center),
             Paragraph(status_str, tbl_cell_center),
         ])
 
@@ -500,7 +498,7 @@ def generate_pdf(filepath: str) -> str:
     elements.append(t_topo)
 
     # ── 6. As-Built Modbus Registers ─────────────────────────────────────────
-    total_modbus_regs = sum(len(d.registers) for d in state.modbus_devices.values() if d.registers)
+    total_modbus_regs = sum(len(d.registers) for d in list(state.modbus_devices.values()) if d.registers)
     if total_modbus_regs > 0:
         elements.append(Spacer(1, 16))
         elements.append(Paragraph(f"6. As-Built – Censimento Registri Modbus ({total_modbus_regs} registri)", h2_style))
@@ -514,7 +512,7 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Etichetta / Tag", tbl_hdr_style),
         ]
         reg_rows = [reg_headers]
-        for d in sorted(state.modbus_devices.values(), key=lambda x: x.slave_id):
+        for d in sorted(list(state.modbus_devices.values()), key=lambda x: x.slave_id):
             endpoint = d.ip if d.ip else (d.serial_params.port if d.serial_params else "RS485")
             if d.ip and d.tcp_port:
                 endpoint = f"{d.ip}:{d.tcp_port}"
@@ -532,12 +530,12 @@ def generate_pdf(filepath: str) -> str:
                         desc = ""
                     reg_rows.append([
                         Paragraph(str(d.slave_id), tbl_cell_bold),
-                        Paragraph(endpoint, tbl_cell_style),
-                        Paragraph(str(reg_addr), tbl_cell_center),
-                        Paragraph(str(hex_val), tbl_cell_center),
-                        Paragraph(str(dec_val), tbl_cell_center),
-                        Paragraph(str(float_val), tbl_cell_center),
-                        Paragraph(escape(str(desc)) or "—", tbl_cell_style),
+                        Paragraph(pdf_text(endpoint), tbl_cell_style),
+                        Paragraph(pdf_text(str(reg_addr)), tbl_cell_center),
+                        Paragraph(pdf_text(str(hex_val)), tbl_cell_center),
+                        Paragraph(pdf_text(str(dec_val)), tbl_cell_center),
+                        Paragraph(pdf_text(str(float_val)), tbl_cell_center),
+                        Paragraph(pdf_text(str(desc)) or "—", tbl_cell_style),
                     ])
         col_w_reg = [45, 95, 60, 65, 65, 80, 105]
         t_regs = Table(reg_rows, colWidths=col_w_reg, repeatRows=1)
@@ -556,7 +554,7 @@ def generate_pdf(filepath: str) -> str:
         elements.append(t_regs)
 
     # ── 7. As-Built BACnet Objects Explorer ──────────────────────────────────
-    total_bacnet_objs = sum(len(d.object_list) for d in state.bacnet_devices.values() if d.object_list)
+    total_bacnet_objs = sum(len(d.object_list) for d in list(state.bacnet_devices.values()) if d.object_list)
     if total_bacnet_objs > 0:
         elements.append(Spacer(1, 16))
         elements.append(Paragraph(f"7. As-Built – Censimento Oggetti BACnet ({total_bacnet_objs} oggetti)", h2_style))
@@ -569,7 +567,7 @@ def generate_pdf(filepath: str) -> str:
             Paragraph("Unità", tbl_hdr_style),
         ]
         obj_rows = [obj_headers]
-        for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
+        for d in sorted(list(state.bacnet_devices.values()), key=lambda x: x.device_id):
             if d.object_list:
                 for obj in normalize_objects(d.object_list):
                     obj_id, obj_type, obj_name = obj["identifier"], obj["type"], obj["name"]
@@ -578,11 +576,11 @@ def generate_pdf(filepath: str) -> str:
                     units = obj["units"] or "—"
                     obj_rows.append([
                         Paragraph(str(d.device_id), tbl_cell_bold),
-                        Paragraph(str(obj_type), tbl_cell_center),
-                        Paragraph(str(obj_id), tbl_cell_style),
-                        Paragraph(escape(str(obj_name)), tbl_cell_style),
-                        Paragraph(escape(pval_str), tbl_cell_center),
-                        Paragraph(str(units) or "—", tbl_cell_center),
+                        Paragraph(pdf_text(str(obj_type)), tbl_cell_center),
+                        Paragraph(pdf_text(str(obj_id)), tbl_cell_style),
+                        Paragraph(pdf_text(str(obj_name)), tbl_cell_style),
+                        Paragraph(pdf_text(pval_str), tbl_cell_center),
+                        Paragraph(pdf_text(units) or "—", tbl_cell_center),
                     ])
         col_w_obj = [55, 75, 85, 155, 85, 60]
         t_objs = Table(obj_rows, colWidths=col_w_obj, repeatRows=1)
@@ -623,38 +621,38 @@ def generate_pdf(filepath: str) -> str:
                 return "NON CONFORME", "#DC2626"
             return "NON TESTATO", "#64748B"
 
-        for d in sorted(state.modbus_devices.values(), key=lambda x: x.slave_id):
+        for d in sorted(list(state.modbus_devices.values()), key=lambda x: x.slave_id):
             st_text, st_col = _fmt_status(d.commissioning_status)
             ep = f"{d.ip}:{d.tcp_port}" if d.ip else (d.serial_params.port if d.serial_params else f"RTU ID {d.slave_id}")
             name = f"{d.vendor_name or 'Modbus'} {d.product_name or ''} (ID {d.slave_id})".strip()
             checklist_rows.append([
                 Paragraph("Modbus", tbl_cell_style),
-                Paragraph(escape(name), tbl_cell_bold),
-                Paragraph(ep, tbl_cell_center),
+                Paragraph(pdf_text(name), tbl_cell_bold),
+                Paragraph(pdf_text(ep), tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(d.commissioning_notes and escape(d.commissioning_notes) or "—", tbl_cell_style),
+                Paragraph(d.commissioning_notes and pdf_text(d.commissioning_notes) or "—", tbl_cell_style),
             ])
 
-        for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
+        for d in sorted(list(state.bacnet_devices.values()), key=lambda x: x.device_id):
             st_text, st_col = _fmt_status(d.commissioning_status)
             name = f"{d.vendor_name or 'BACnet'} {d.model_name or ''} (ID {d.device_id})".strip()
             checklist_rows.append([
                 Paragraph("BACnet/IP", tbl_cell_style),
-                Paragraph(escape(name), tbl_cell_bold),
-                Paragraph(d.address, tbl_cell_center),
+                Paragraph(pdf_text(name), tbl_cell_bold),
+                Paragraph(pdf_text(d.address), tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(d.commissioning_notes and escape(d.commissioning_notes) or "—", tbl_cell_style),
+                Paragraph(d.commissioning_notes and pdf_text(d.commissioning_notes) or "—", tbl_cell_style),
             ])
 
-        for k in sorted(state.knx_devices.values(), key=lambda x: x.individual_address):
+        for k in sorted(list(state.knx_devices.values()), key=lambda x: x.individual_address):
             st_text, st_col = _fmt_status(k.commissioning_status)
             name = f"{k.device_name or 'KNX Device'} ({k.individual_address})".strip()
             checklist_rows.append([
                 Paragraph("KNXnet/IP", tbl_cell_style),
-                Paragraph(escape(name), tbl_cell_bold),
-                Paragraph(k.ip_address, tbl_cell_center),
+                Paragraph(pdf_text(name), tbl_cell_bold),
+                Paragraph(pdf_text(k.ip_address), tbl_cell_center),
                 Paragraph(f"<font color='{st_col}'><b>{st_text}</b></font>", tbl_cell_center),
-                Paragraph(k.commissioning_notes and escape(k.commissioning_notes) or "—", tbl_cell_style),
+                Paragraph(k.commissioning_notes and pdf_text(k.commissioning_notes) or "—", tbl_cell_style),
             ])
 
         col_w_check = [70, 160, 95, 95, 95]

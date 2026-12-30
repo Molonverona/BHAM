@@ -161,7 +161,9 @@ def run_hardware_self_test(target_serial_port: Optional[str] = None) -> dict:
     Esegue un collaudo diagnostico istantaneo di tutto l'hardware e permessi di sistema.
     Non lancia scansioni invasive: verifica apertura porte, link NIC e privilegi OS.
     """
+    from core import resource_guard
     from core.priv_check import check_privileges
+    from core.simulator import simulator
     import time
 
     os_type = "windows" if platform.system() == "Windows" else "linux"
@@ -193,7 +195,13 @@ def run_hardware_self_test(target_serial_port: Optional[str] = None) -> dict:
     if port_to_test:
         matching = next((p for p in ports if p["port"] == port_to_test), None)
         serial_res["rs485_likely"] = matching.get("rs485_likely", False) if matching else False
+        holder = resource_guard.claim_for(resource_guard.serial_resource(port_to_test))
         try:
+            if simulator.is_active:
+                raise RuntimeError("porte vere escluse in Demo Mode")
+            if holder is not None:
+                # Riaprirla cambierebbe i parametri sotto i piedi di chi la usa.
+                raise RuntimeError(f"in uso da «{holder.label}»")
             import serial
             t0 = time.monotonic()
             ser = serial.Serial(port=port_to_test, baudrate=9600, timeout=0.1)

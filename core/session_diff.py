@@ -14,6 +14,7 @@ Classifica ogni dispositivo in:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Any, Optional
 
 from core.bacnet_objects import normalize_object
@@ -62,13 +63,37 @@ def _make_knx_key(d: dict[str, Any]) -> str:
     return f"knx:{d.get('ip_address')}:{d.get('port', 3671)}"
 
 
+def _index(
+    base_devs: list[dict[str, Any]], target_devs: list[dict[str, Any]], key: Any, qualifier: Any,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """
+    Dispositivi per chiave logica. Dove la chiave non basta (stesso ID su due bus)
+    si aggiunge il canale: altrimenti uno dei due spariva dal confronto.
+    """
+    repeated = {
+        k for devs in (base_devs, target_devs)
+        for k, n in Counter(key(d) for d in devs).items() if n > 1
+    }
+
+    def full(d: dict[str, Any]) -> str:
+        k = key(d)
+        return f"{k}@{qualifier(d)}" if k in repeated else k
+
+    return {full(d): d for d in base_devs}, {full(d): d for d in target_devs}
+
+
+def _register_value(reg: Any) -> Any:
+    """Gli scanner scrivono `raw_dec`, le mappe importate `value`."""
+    return reg.get("value", reg.get("raw_dec")) if isinstance(reg, dict) else reg
+
+
 def _compare_modbus(
     base_devs: list[dict[str, Any]],
     target_devs: list[dict[str, Any]],
 ) -> list[DeviceDiffItem]:
     items: list[DeviceDiffItem] = []
-    base_map = {_make_modbus_key(d): d for d in base_devs}
-    target_map = {_make_modbus_key(d): d for d in target_devs}
+    base_map, target_map = _index(
+        base_devs, target_devs, _make_modbus_key, lambda d: (d.get("serial_params") or {}).get("port"))
 
     all_keys = sorted(set(base_map.keys()) | set(target_map.keys()))
 
@@ -156,14 +181,21 @@ def _compare_modbus(
                     description=f"Conteggio registri letti: {len(b_regs)} ➔ {len(t_regs)}",
                 ))
 
+            elif set(b_regs) != set(t_regs):
+                changes.append(FieldChange(
+                    field="registers_addresses",
+                    baseline=", ".join(sorted(map(str, set(b_regs) - set(t_regs)))[:5]),
+                    target=", ".join(sorted(map(str, set(t_regs) - set(b_regs)))[:5]),
+                    description="Registri letti diversi, a parità di numero",
+                ))
+
             # Variazioni di valore nei registri condivisi
             reg_diffs: list[tuple[str, Any, Any]] = []
             common_reg_keys = sorted(set(b_regs.keys()) & set(t_regs.keys()))
             for rk in common_reg_keys:
                 b_val = b_regs[rk]
                 t_val = t_regs[rk]
-                bv = b_val.get("value") if isinstance(b_val, dict) else b_val
-                tv = t_val.get("value") if isinstance(t_val, dict) else t_val
+                bv, tv = _register_value(b_val), _register_value(t_val)
                 if bv != tv:
                     reg_diffs.append((str(rk), bv, tv))
 
@@ -353,8 +385,7 @@ def _compare_knx(
     target_devs: list[dict[str, Any]],
 ) -> list[DeviceDiffItem]:
     items: list[DeviceDiffItem] = []
-    base_map = {_make_knx_key(d): d for d in base_devs}
-    target_map = {_make_knx_key(d): d for d in target_devs}
+    base_map, target_map = _index(base_devs, target_devs, _make_knx_key, lambda d: d.get("ip_address"))
 
     all_keys = sorted(set(base_map.keys()) | set(target_map.keys()))
 

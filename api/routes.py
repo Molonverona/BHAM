@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
@@ -82,10 +82,14 @@ from api.schemas import (
     SystemDiagnosticsResponse,
     CompanionDownloadRequest,
     CompanionDownloadResponse,
+    CompanionStatus,
+    CardProbeRequest,
+    IntegrationSettingsModel,
 )
 from api.websockets import manager
 from core.config import settings
 from core.logger import logger
+from core.origin import is_authorised_site, is_loopback, is_trusted_local
 from data.models import (
     BACnetDevice,
     BBDTEntry,
@@ -102,6 +106,7 @@ from data.models import (
     SessionConfig,
     SessionDiffRequest,
     SessionDiffResult,
+    ScanStatus,
 )
 from data.state import state
 
@@ -169,7 +174,7 @@ async def clear_state() -> dict:
     description="Ritorna l'elenco delle sessioni di scansione create in memoria durante il ciclo di vita corrente del demone.",
 )
 async def list_sessions() -> list[dict]:
-    return [s.model_dump(mode="json") for s in state.sessions.values()]
+    return [s.model_dump(mode="json") for s in list(state.sessions.values())]
 
 
 @router.get(
@@ -209,12 +214,52 @@ def _ensure_resource_free(resource: Optional[str], owner: Optional[str] = None) 
         raise HTTPException(status_code=409, detail=busy.as_detail())
 
 
+_running_scans: "set[asyncio.Task]" = set()
+
+
+def _refuse_in_demo(what: str) -> None:
+    from core.simulator import simulator
+    if simulator.is_active:
+        raise HTTPException(status_code=409, detail=f"{what} non disponibile in Demo Mode: richiede la rete vera.")
+
+
+async def _set_demo(active: bool) -> None:
+    """
+    Cambia modalità solo a campo fermo: una scansione o un trend a cavallo dei due
+    mondi mescolerebbe valori simulati e reali nello stesso verbale.
+    """
+    from core.simulator import simulator
+    from core.trend_recorder import trend_recorder
+    if active == simulator.is_active:
+        return
+    if active:
+        claims = resource_guard.claims()
+        if _running_scans or claims or trend_recorder.active_ids:
+            busy = ", ".join(c.label for c in claims) or "scansione o registrazione in corso"
+            raise HTTPException(status_code=409, detail=f"Prima di attivare la Demo Mode arrestare: {busy}.")
+        await simulator.start()
+        return
+    await trend_recorder.shutdown()
+    await simulator.stop()
+    if _running_scans:
+        await asyncio.wait(set(_running_scans), timeout=2)
+
+
+def _only_this_pc(request: Request) -> None:
+    """Installare programmi o aprire l'accesso ad altri siti si decide solo da qui."""
+    client = request.client.host if request.client else None
+    if not is_trusted_local(client, request.headers):
+        raise HTTPException(status_code=403, detail="Operazione consentita solo dall'interfaccia sul PC che esegue BHAM.")
+
+
 def _launch_scan(
     coro_factory: "Any",
     *,
     session_id: str,
     resource: Optional[str],
     label: str,
+    demo: str = "",
+    duration: float = 3.0,
 ) -> dict:
     """
     Avvia la scansione in background rivendicando la risorsa, e libera risorsa e
@@ -223,14 +268,33 @@ def _launch_scan(
     La coroutine viene costruita solo dopo la rivendicazione: in caso di
     conflitto non resta alcuna coroutine mai attesa.
     """
+    from core.simulator import simulator
+    if simulator.is_active:
+        # Unico punto di avvio delle scansioni: qui la Demo Mode le devia tutte.
+        resource = None
+
+        def coro_factory() -> "Any":
+            return simulator.run_scan(session_id, demo, duration)
     if resource is not None:
         resource_guard.acquire(resource, session_id, label)
 
     task = asyncio.create_task(coro_factory())
+    # L'event loop tiene solo un riferimento debole ai task.
+    _running_scans.add(task)
 
     def _finalize(_task: "asyncio.Task") -> None:
+        _running_scans.discard(_task)
         if resource is not None:
             resource_guard.release_if_owner(resource, session_id)
+        # Un errore imprevisto non deve lasciare la sessione «in corso» per sempre.
+        session = state.sessions.get(session_id)
+        if session is not None and session.finished_at is None:
+            exc = None if _task.cancelled() else _task.exception()
+            if exc is not None:
+                logger.error("Scansione %s terminata da un errore: %s", label, exc, exc_info=exc)
+                state.update_session(session_id, error_message=f"Errore imprevisto: {exc}")
+            if exc is not None or _task.cancelled():
+                state.finish_session(session_id, ScanStatus.ABORTED if _task.cancelled() else ScanStatus.ERROR)
         release_abort_state(session_id)
 
     task.add_done_callback(_finalize)
@@ -257,7 +321,7 @@ async def start_modbus_rtu(req: ModbusRTUScanRequest) -> dict:
     scanner.reset_abort()
     return _launch_scan(
         lambda: scanner.scan_rtu(req),
-        session_id=session.id, resource=resource, label="Scansione Modbus RTU",
+        session_id=session.id, resource=resource, label="Scansione Modbus RTU", demo="modbus_rtu",
     )
 
 
@@ -280,7 +344,7 @@ async def start_serial_sniff(req: SerialSniffRequest) -> dict:
     sniffer.reset_abort()
     return _launch_scan(
         lambda: sniffer.sniff(req),
-        session_id=session.id, resource=resource, label="Sniffer passivo RS485",
+        session_id=session.id, resource=resource, label="Sniffer passivo RS485", demo="serial", duration=req.duration,
     )
 
 
@@ -299,7 +363,7 @@ async def start_modbus_tcp(req: ModbusTCPScanRequest) -> dict:
     # Solo connessioni TCP in uscita: nessuna risorsa esclusiva da rivendicare.
     return _launch_scan(
         lambda: scanner.scan_tcp(req),
-        session_id=session.id, resource=None, label="Scansione Modbus TCP",
+        session_id=session.id, resource=None, label="Scansione Modbus TCP", demo="modbus_tcp",
     )
 
 
@@ -321,7 +385,7 @@ async def start_bacnet_ip(req: BACnetIPScanRequest) -> dict:
     return _launch_scan(
         lambda: scanner.scan_ip(req),
         session_id=session.id, resource=resource_guard.BACNET_IP,
-        label="Discovery BACnet/IP",
+        label="Discovery BACnet/IP", demo="bacnet",
     )
 
 
@@ -342,7 +406,7 @@ async def start_knx_ip(req: KNXIPScanRequest) -> dict:
     return _launch_scan(
         lambda: scanner.scan(req),
         session_id=session.id, resource=resource_guard.KNX_IP,
-        label="Discovery KNXnet/IP",
+        label="Discovery KNXnet/IP", demo="knx",
     )
 
 
@@ -363,7 +427,7 @@ async def start_arp_sniff(req: ARPSniffRequest) -> dict:
     sniffer.reset_abort()
     return _launch_scan(
         lambda: sniffer.sniff(req),
-        session_id=session.id, resource=resource, label="Sniffer passivo ARP",
+        session_id=session.id, resource=resource, label="Sniffer passivo ARP", demo="ip",
     )
 
 
@@ -382,7 +446,28 @@ async def start_ip_scan(req: IPScanRequest) -> dict:
     # Solo connessioni in uscita: nessuna risorsa esclusiva da rivendicare.
     return _launch_scan(
         lambda: scanner.scan(req),
-        session_id=session.id, resource=None, label="Scansione IP BACS",
+        session_id=session.id, resource=None, label="Scansione IP BACS", demo="ip",
+    )
+
+
+@router.post(
+    "/scan/ip/cards",
+    tags=["scans"],
+    response_model=ScanActionResponse,
+    summary="Interroga ogni MAC che risponde per un IP",
+    description="Invia ARP e tentativi di connessione a ciascuna scheda, distinguendo porte e nome di ognuna. Solo sulla rete locale; richiede Npcap su Windows.",
+)
+async def start_card_probe(req: CardProbeRequest) -> dict:
+    _refuse_in_demo("Verifica dei MAC")
+    from scanners.mac_probe import MacProbe
+    resource = resource_guard.iface_resource("arp", "")
+    _ensure_resource_free(resource)
+    session = state.new_session(Protocol.UNKNOWN, req.model_dump())
+    probe = MacProbe(session_id=session.id)
+    probe.reset_abort()
+    return _launch_scan(
+        lambda: probe.scan(str(req.ip)),
+        session_id=session.id, resource=resource, label=f"Verifica MAC di {req.ip}",
     )
 
 
@@ -402,6 +487,8 @@ async def abort_all_scans() -> dict:
     for campaign_id in trend_recorder.active_ids:
         if await trend_recorder.stop(campaign_id, status="interrupted"):
             stopped.append(f"trend:{campaign_id}")
+    if resource_guard.claim_for(resource_guard.KNX_IP) and await _stop_knx_group_monitor():
+        stopped.append(KNX_MONITOR_SESSION)
     return {"aborted": True, "sessions": stopped}
 
 
@@ -414,8 +501,28 @@ async def abort_all_scans() -> dict:
 )
 async def abort_scan(session_id: str) -> dict:
     from scanners.base import abort_session
+    if session_id == KNX_MONITOR_SESSION:
+        return {"aborted": await _stop_knx_group_monitor()}
+    if session_id.startswith(resource_guard.SHARED_READER_PREFIX):
+        from core.trend_recorder import trend_recorder
+        campaign_id = session_id.removeprefix(resource_guard.SHARED_READER_PREFIX)
+        return {"aborted": bool(await trend_recorder.stop(campaign_id))}
+    session = state.sessions.get(session_id)
+    # Una sessione ignota o già finita non ha nulla da fermare: dirlo, e non
+    # lasciare nel registro degli arresti una voce che nessuno rimuoverebbe.
+    if session is None or session.finished_at is not None:
+        return {"aborted": False}
     abort_session(session_id)
     return {"aborted": True}
+
+
+async def _stop_knx_group_monitor() -> bool:
+    """Ferma il monitor KNX e libera la porta. True se era attivo."""
+    from scanners.knx import knx_group_monitor
+    running = knx_group_monitor.is_running
+    await knx_group_monitor.stop()
+    resource_guard.release_if_owner(resource_guard.KNX_IP, KNX_MONITOR_SESSION)
+    return running
 
 
 # ── Devices ───────────────────────────────────────────────────────────────────
@@ -428,7 +535,7 @@ async def abort_scan(session_id: str) -> dict:
     description="Restituisce l'inventario completo degli slave Modbus scoperti con parametri seriali o IP, latenza ms e registri.",
 )
 async def get_modbus_devices() -> list[dict]:
-    return [d.model_dump(mode="json") for d in state.modbus_devices.values()]
+    return [d.model_dump(mode="json") for d in list(state.modbus_devices.values())]
 
 
 @router.get(
@@ -439,7 +546,7 @@ async def get_modbus_devices() -> list[dict]:
     description="Restituisce l'inventario dei dispositivi BACnet con Device ID, vendor name, model, firmware revision e conteggio oggetti.",
 )
 async def get_bacnet_devices() -> list[dict]:
-    return [d.model_dump(mode="json") for d in state.bacnet_devices.values()]
+    return [d.model_dump(mode="json") for d in list(state.bacnet_devices.values())]
 
 
 @router.get(
@@ -450,7 +557,7 @@ async def get_bacnet_devices() -> list[dict]:
     description="Restituisce i router e interfacce KNXnet/IP con Individual Address (Area.Linea.Dispositivo) e nome dispositivo.",
 )
 async def get_knx_devices() -> list[dict]:
-    return [k.model_dump(mode="json") for k in state.knx_devices.values()]
+    return [k.model_dump(mode="json") for k in list(state.knx_devices.values())]
 
 
 @router.post(
@@ -461,6 +568,9 @@ async def get_knx_devices() -> list[dict]:
     description="Attiva la ricezione multicast UDP 224.0.23.12:3671 per decodificare in tempo reale tutti i telegrammi cEMI scambiati sul bus KNX.",
 )
 async def start_knx_monitor(port: int = Query(3671, description="Porta UDP KNX (default 3671)")) -> dict:
+    from core.simulator import simulator
+    if simulator.is_active:
+        return {"running": True, "message": "KNX Group Monitor simulato (Demo Mode)"}
     from scanners.knx import knx_group_monitor
     # Il monitor condivide il socket multicast con il discovery KNXnet/IP:
     # senza guardia un discovery in corso impediva silenziosamente la cattura.
@@ -484,9 +594,7 @@ async def start_knx_monitor(port: int = Query(3671, description="Porta UDP KNX (
     description="Ferma la cattura dei telegrammi KNX rilasciando il socket UDP.",
 )
 async def stop_knx_monitor() -> dict:
-    from scanners.knx import knx_group_monitor
-    await knx_group_monitor.stop()
-    resource_guard.release_if_owner(resource_guard.KNX_IP, KNX_MONITOR_SESSION)
+    await _stop_knx_group_monitor()
     return {"running": False, "message": "KNX Group Monitor arrestato"}
 
 
@@ -525,7 +633,7 @@ async def clear_knx_telegrams() -> dict:
     description="Restituisce gli endpoint Ethernet scoperti tramite sniffing ARP con IP, MAC address e identificativo Vendor OUI.",
 )
 async def get_ip_hosts() -> list[dict]:
-    return [h.model_dump(mode="json") for h in state.ip_hosts.values()]
+    return [h.model_dump(mode="json") for h in list(state.ip_hosts.values())]
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -536,12 +644,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     Canale bidirezionale di telemetria industriale in tempo reale.
     Effettua broadcast degli eventi: scan_progress, device_found, bus_health_update, log_record.
     """
-    client_host = websocket.client.host if websocket.client else "127.0.0.1"
-    is_local = (
-        client_host in ("127.0.0.1", "::1", "localhost", "testclient")
-        or client_host.startswith("127.")
-    )
-    if not is_local and settings.lan_auth_required:
+    client_host = websocket.client.host if websocket.client else None
+    foreign_site = client_host is not None and is_loopback(client_host)
+    known = is_trusted_local(client_host, websocket.headers) or is_authorised_site(client_host, websocket.headers)
+    if not known and (settings.lan_auth_required or foreign_site):
         token = websocket.query_params.get("token") or websocket.headers.get("x-bham-token")
         if not token or not settings.verify_token(token):
             await websocket.close(code=1008)
@@ -561,6 +667,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 # ── Reports ───────────────────────────────────────────────────────────────────
 
+async def _render_report(generate: "Any", suffix: str) -> str:
+    """Genera il report in un file temporaneo, fuori dall'event loop."""
+    fd, tmp = tempfile.mkstemp(suffix=suffix, prefix="bham_report_")
+    os.close(fd)
+    try:
+        await asyncio.to_thread(generate, tmp)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return tmp
+
+
 @router.get(
     "/report/excel",
     tags=["reports"],
@@ -570,9 +688,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 )
 async def export_excel():
     from reports.excel import generate_excel
-    fd, tmp = tempfile.mkstemp(suffix=".xlsx", prefix="bham_report_")
-    os.close(fd)
-    generate_excel(tmp)
+    tmp = await _render_report(generate_excel, ".xlsx")
     return FileResponse(
         path=tmp,
         filename="bham_report.xlsx",
@@ -590,9 +706,7 @@ async def export_excel():
 )
 async def export_pdf():
     from reports.pdf import generate_pdf
-    fd, tmp = tempfile.mkstemp(suffix=".pdf", prefix="bham_report_")
-    os.close(fd)
-    generate_pdf(tmp)
+    tmp = await _render_report(generate_pdf, ".pdf")
     return FileResponse(
         path=tmp,
         filename="bham_report.pdf",
@@ -611,10 +725,16 @@ async def export_pdf():
     description="Interroga lo slave specificato tramite Function Code 43 (0x2B) per estrarre VendorName, ProductCode e RevisionNumber.",
 )
 async def modbus_fc43(req: FC43Request) -> dict:
+    from core.simulator import simulator
+    if simulator.is_active:
+        return simulator.identify(req.slave_id)
     from scanners.modbus import read_device_identification
     params = {"baudrate": req.baudrate, "parity": req.parity, "stopbits": req.stopbits}
-    result = await read_device_identification(req.port, params, req.slave_id)
-    return result
+    from scanners.field_tools import bus_access
+    async with bus_access("rtu", req.port) as busy:
+        if busy:
+            raise HTTPException(status_code=409, detail=busy)
+        return await read_device_identification(req.port, params, req.slave_id)
 
 
 @router.get(
@@ -686,7 +806,7 @@ async def lookup_oui(mac: str) -> dict:
 )
 async def hardware_self_test(port: Optional[str] = None) -> dict:
     from core.hw_discovery import run_hardware_self_test
-    return run_hardware_self_test(target_serial_port=port)
+    return await asyncio.to_thread(run_hardware_self_test, target_serial_port=port)
 
 
 @router.post(
@@ -908,6 +1028,17 @@ async def export_maps() -> dict:
     return maps_manager.export_to_json()
 
 
+@router.delete(
+    "/maps",
+    tags=["maps"],
+    summary="Svuota le mappe punti caricate in memoria",
+)
+async def clear_maps() -> dict:
+    from data.maps_manager import maps_manager
+    maps_manager.clear()
+    return {"cleared": True}
+
+
 @router.get(
     "/maps/{slave_id}",
     tags=["maps"],
@@ -915,9 +1046,12 @@ async def export_maps() -> dict:
     summary="Ritorna i punti mappati per uno slave ID specifico",
     description="Restituisce l'elenco dei punti registrati con offset, funzione Modbus, scala e descrizioni per lo slave indicato.",
 )
-async def get_slave_map(slave_id: int) -> dict:
+async def get_slave_map(
+    slave_id: int,
+    device_key: Optional[str] = Query(None, description="Chiave del dispositivo («COM3-1»): distingue gli omonimi"),
+) -> dict:
     from data.maps_manager import maps_manager
-    points = maps_manager.get_map(slave_id)
+    points = maps_manager.get_map(slave_id, device_key if isinstance(device_key, str) else None)
     if not points:
         raise HTTPException(status_code=404, detail=f"Nessuna mappa trovata per slave ID {slave_id}")
     return {
@@ -965,15 +1099,19 @@ async def modbus_smart_scan(body: ModbusSmartScanBody) -> dict:
                         stopbits = d.serial_params.stopbits
                     break
 
-    return await smart_register_scan(
-        slave_id=body.slave_id,
-        port=port,
-        baudrate=baudrate,
-        parity=parity,
-        stopbits=stopbits,
-        ip=ip,
-        tcp_port=tcp_port,
-    )
+    from scanners.field_tools import bus_access
+    async with bus_access("tcp" if ip else "rtu", port, ip, tcp_port) as busy:
+        if busy:
+            raise HTTPException(status_code=409, detail=busy)
+        return await smart_register_scan(
+            slave_id=body.slave_id,
+            port=port,
+            baudrate=baudrate,
+            parity=parity,
+            stopbits=stopbits,
+            ip=ip,
+            tcp_port=tcp_port,
+        )
 
 
 # ── BACnet Object Explorer ────────────────────────────────────────────────────
@@ -1011,6 +1149,7 @@ async def get_bbmd_tables_endpoint(
     bbmd_port: int = Query(47808, description="Porta UDP del BBMD (default 47808)"),
     timeout: float = Query(3.0, description="Timeout richiesta in secondi"),
 ) -> dict:
+    _refuse_in_demo("Lettura delle tabelle BBMD")
     from scanners.bacnet import get_bbmd_tables
     return await get_bbmd_tables(bbmd_ip=bbmd_ip.strip(), bbmd_port=bbmd_port, timeout=timeout)
 
@@ -1027,8 +1166,12 @@ async def get_bbmd_bdt_endpoint(
     bbmd_port: int = Query(47808, description="Porta UDP del BBMD (default 47808)"),
     timeout: float = Query(3.0, description="Timeout richiesta in secondi"),
 ) -> list[dict]:
+    _refuse_in_demo("Lettura della BDT")
     from scanners.bacnet import read_bdt
-    return await read_bdt(bbmd_ip=bbmd_ip.strip(), bbmd_port=bbmd_port, timeout=timeout)
+    try:
+        return await read_bdt(bbmd_ip=bbmd_ip.strip(), bbmd_port=bbmd_port, timeout=timeout)
+    except OSError as exc:
+        raise HTTPException(status_code=502, detail=f"BDT: {exc}") from exc
 
 
 @router.get(
@@ -1043,8 +1186,12 @@ async def get_bbmd_fdt_endpoint(
     bbmd_port: int = Query(47808, description="Porta UDP del BBMD (default 47808)"),
     timeout: float = Query(3.0, description="Timeout richiesta in secondi"),
 ) -> list[dict]:
+    _refuse_in_demo("Lettura della FDT")
     from scanners.bacnet import read_fdt
-    return await read_fdt(bbmd_ip=bbmd_ip.strip(), bbmd_port=bbmd_port, timeout=timeout)
+    try:
+        return await read_fdt(bbmd_ip=bbmd_ip.strip(), bbmd_port=bbmd_port, timeout=timeout)
+    except OSError as exc:
+        raise HTTPException(status_code=502, detail=f"FDT: {exc}") from exc
 
 
 # ── Strumenti di Campo: Banco Prova & Override ────────────────────────────────
@@ -1183,7 +1330,8 @@ async def get_demo_status_endpoint() -> dict:
 )
 async def toggle_demo_endpoint() -> dict:
     from core.simulator import simulator
-    active = await simulator.toggle()
+    await _set_demo(not simulator.is_active)
+    active = simulator.is_active
     msg = "Modalità Demo Attivata: caricati dispositivi virtuali Modbus, BACnet, KNX e ARP con telemetria sintetica." if active else "Modalità Demo Disattivata."
     return {"active": active, "message": msg}
 
@@ -1195,8 +1343,7 @@ async def toggle_demo_endpoint() -> dict:
     summary="Attiva il Simulatore Virtuale",
 )
 async def enable_demo_endpoint() -> dict:
-    from core.simulator import simulator
-    await simulator.start()
+    await _set_demo(True)
     return {"active": True, "message": "Modalità Demo Attivata."}
 
 
@@ -1207,8 +1354,7 @@ async def enable_demo_endpoint() -> dict:
     summary="Disattiva il Simulatore Virtuale",
 )
 async def disable_demo_endpoint() -> dict:
-    from core.simulator import simulator
-    await simulator.stop()
+    await _set_demo(False)
     return {"active": False, "message": "Modalità Demo Disattivata."}
 
 
@@ -1310,8 +1456,7 @@ async def verify_audit_journal_endpoint() -> dict:
 async def export_audit_journal_endpoint() -> dict:
     import time
     from core.audit_journal import audit_journal
-    integrity = audit_journal.verify_integrity()
-    entries = audit_journal.list_entries(limit=10000, reverse=False)
+    entries, integrity = await asyncio.to_thread(audit_journal.certified_dump)
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return {
         "valid": integrity["valid"],
@@ -1395,7 +1540,7 @@ async def delete_custom_profile_endpoint(profile_id: str) -> dict:
 async def apply_profile_to_slave_endpoint(req: ApplyProfileRequest) -> dict:
     from core.profile_manager import profile_manager
     try:
-        return profile_manager.apply_profile_to_slave(slave_id=req.slave_id, profile_id=req.profile_id)
+        return profile_manager.apply_profile_to_slave(slave_id=req.slave_id, profile_id=req.profile_id, device_key=req.device_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -1543,7 +1688,56 @@ async def get_system_diagnostics_endpoint():
     - Companion tools disponibili (Wireshark/tshark, installer Npcap in cache)
     """
     from core.system_requirements import get_system_diagnostics
-    return get_system_diagnostics()
+    return await asyncio.to_thread(get_system_diagnostics)
+
+
+@router.get("/system/companions", tags=["system"], response_model=list[CompanionStatus],
+            summary="Componenti esterni: stato, versione e installazione in corso")
+async def get_companions(updates: bool = Query(False, description="Cerca versioni più recenti sui siti ufficiali")) -> list[dict]:
+    from core.companions import overview
+    return await asyncio.to_thread(overview, updates is True)
+
+
+@router.post("/system/companions/{component_id}/install", tags=["system"],
+             summary="Installa o ripara un componente su questo PC")
+async def install_companion(component_id: str, request: Request) -> dict:
+    """
+    Scarica dal sito ufficiale, controlla la firma digitale e avvia l'installer.
+    Le conferme di Windows compaiono sul PC che esegue BHAM. Lo stato si legge da
+    `GET /system/companions`.
+    """
+    _only_this_pc(request)
+    from core.audit_journal import audit_journal
+    from core.companions import COMPONENTS, start_install
+    component = COMPONENTS.get(component_id)
+    if component is None or not component.applies():
+        raise HTTPException(status_code=404, detail=f"Componente '{component_id}' non previsto su questo sistema.")
+    started = start_install(component_id)
+    if started:
+        audit_journal.record_event(action="companion_install", operator="user", job_order="SYSTEM",
+                                   details={"component": component_id})
+    return {"started": started}
+
+
+@router.get("/system/integrations", tags=["system"], response_model=IntegrationSettingsModel,
+            summary="Modalità Integrazione: siti ammessi a comandare BHAM")
+async def get_integrations() -> dict:
+    from core.integrations import integrations
+    return integrations.as_dict()
+
+
+@router.put("/system/integrations", tags=["system"], response_model=IntegrationSettingsModel,
+            summary="Attiva o disattiva la Modalità Integrazione")
+async def set_integrations(body: IntegrationSettingsModel, request: Request) -> dict:
+    _only_this_pc(request)
+    from core.audit_journal import audit_journal
+    from core.integrations import integrations
+    try:
+        result = integrations.update(body.enabled, body.origins)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    audit_journal.record_event(action="integration_mode", operator="user", job_order="SYSTEM", details=result)
+    return result
 
 
 @router.get(

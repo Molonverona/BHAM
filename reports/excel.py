@@ -29,7 +29,7 @@ from core.config import settings
 from core.plant_doctor import diagnose
 from data.state import state
 from reports.common import (
-    RESULT_LABELS, SEVERITY_LABELS, cell_safe, format_services, register_fields, verdict_label,
+    RESULT_LABELS, SEVERITY_LABELS, cell_safe, format_services, host_identities, register_fields, verdict_label,
 )
 
 
@@ -113,7 +113,7 @@ def generate_excel(filepath: str) -> str:
         "Serial Port", "Baudrate", "Response ms", "Stato Collaudo", "Note Tecnico", "Discovered At"
     ]
     mb_rows = []
-    for d in state.modbus_devices.values():
+    for d in list(state.modbus_devices.values()):
         mb_rows.append([
             d.slave_id,
             d.protocol.value,
@@ -134,7 +134,7 @@ def generate_excel(filepath: str) -> str:
         "Model Name", "FW Revision", "SW Version", "Stato Collaudo", "Note Tecnico", "Discovered At"
     ]
     bn_rows = []
-    for d in state.bacnet_devices.values():
+    for d in list(state.bacnet_devices.values()):
         bn_rows.append([
             d.device_id,
             d.address,
@@ -155,7 +155,7 @@ def generate_excel(filepath: str) -> str:
         "Serial Number", "MAC", "Medium", "Stato Collaudo", "Note Tecnico", "Discovered At"
     ]
     knx_rows = []
-    for k in state.knx_devices.values():
+    for k in list(state.knx_devices.values()):
         knx_rows.append([
             k.individual_address,
             k.ip_address,
@@ -173,27 +173,26 @@ def generate_excel(filepath: str) -> str:
     # ── Sheet 5: BACS IP Hosts & OUI ─────────────────────────────────────────
     ip_headers = [
         "IP Address", "MAC", "Costruttore (OUI)", "Hostname / NetBIOS", "Sorgente Hostname",
-        "Servizi BACS & Porte", "Porte Aperte", "Latenza (ms)", "Protocol Hints", "First Seen", "Last Seen"
+        "Servizi BACS & Porte", "Porte Aperte", "Latenza (ms)", "Protocol Hints", "First Seen", "Last Seen", "Conflitto IP"
     ]
     ip_rows = []
-    for h in sorted(state.ip_hosts.values(), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
-        services_str = format_services(h.services)
-        vendor_str = getattr(h, "vendor", "") or ""
-        latency_str = round(h.response_time_ms, 2) if getattr(h, "response_time_ms", None) else ""
-        source_str = getattr(h, "hostname_source", "") or ""
-        ip_rows.append([
-            h.ip,
-            h.mac or "",
-            vendor_str,
-            h.hostname or "",
-            source_str,
-            services_str,
-            ", ".join(str(p) for p in h.open_ports),
-            latency_str,
-            ", ".join(p.value for p in h.protocol_hints),
-            str(h.first_seen)[:19],
-            str(h.last_seen)[:19],
-        ])
+    for h in sorted(list(state.ip_hosts.values()), key=lambda x: [int(p) for p in x.ip.split(".") if p.isdigit()] if "." in x.ip else [0]):
+        identities = host_identities(h)
+        for card in identities:
+            ip_rows.append([
+                h.ip,
+                card.mac or "",
+                card.vendor or "",
+                card.hostname or "",
+                card.hostname_source or "",
+                format_services(card.services),
+                ", ".join(str(p) for p in card.open_ports),
+                round(card.response_time_ms, 2) if card.response_time_ms else "",
+                ", ".join(p.value for p in h.protocol_hints),
+                str(card.first_seen)[:19],
+                str(card.last_seen)[:19],
+                f"SÌ – {len(identities)} MAC sullo stesso IP" if len(identities) > 1 else "",
+            ])
     _write_sheet(wb, "BACS IP Hosts", ip_headers, ip_rows, _HDR_GREEN)
 
     # ── Sheet 6: Modbus Smart Registers ──────────────────────────────────────
@@ -202,7 +201,7 @@ def generate_excel(filepath: str) -> str:
         "Hex Raw", "Dec Int16", "Float32 IEEE 754", "Descrizione / Tag"
     ]
     reg_rows = []
-    for d in sorted(state.modbus_devices.values(), key=lambda x: x.slave_id):
+    for d in sorted(list(state.modbus_devices.values()), key=lambda x: x.slave_id):
         endpoint = d.ip if d.ip else (d.serial_params.port if d.serial_params else "RS485")
         if d.ip and d.tcp_port:
             endpoint = f"{d.ip}:{d.tcp_port}"
@@ -236,7 +235,7 @@ def generate_excel(filepath: str) -> str:
         "Tipo Oggetto", "Nome Oggetto", "Present Value", "Unità", "Status Flags"
     ]
     obj_rows = []
-    for d in sorted(state.bacnet_devices.values(), key=lambda x: x.device_id):
+    for d in sorted(list(state.bacnet_devices.values()), key=lambda x: x.device_id):
         if d.object_list:
             for obj in normalize_objects(d.object_list):
                 obj_id, obj_type, obj_name = obj["identifier"], obj["type"], obj["name"]
@@ -292,9 +291,9 @@ def generate_excel(filepath: str) -> str:
     ws_meta.append(["Generated at", str(datetime.now(timezone.utc))[:19] + " UTC"])
     cfg = state.session_config
     if cfg:
-        ws_meta.append(["Sito / Impianto", cfg.site_name or "—"])
-        ws_meta.append(["Porta Seriale RS485", f"{cfg.serial_port or '—'} @ {cfg.serial_baudrate}bps"])
-        ws_meta.append(["NIC Rete Scansione", f"{cfg.scan_iface or '—'} ({cfg.scan_ip or '—'})"])
+        ws_meta.append(["Sito / Impianto", cell_safe(cfg.site_name or "—")])
+        ws_meta.append(["Porta Seriale RS485", cell_safe(f"{cfg.serial_port or '—'} @ {cfg.serial_baudrate}bps")])
+        ws_meta.append(["NIC Rete Scansione", cell_safe(f"{cfg.scan_iface or '—'} ({cfg.scan_ip or '—'})")])
     ws_meta.append(["Nodi Topologia Totali", len(topo_rows)])
     ws_meta.append(["Dispositivi Modbus censiti", len(mb_rows)])
     ws_meta.append(["Controllori BACnet censiti", len(bn_rows)])

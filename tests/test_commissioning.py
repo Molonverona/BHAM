@@ -9,6 +9,16 @@ nessun test se ne accorgeva.
 
 from __future__ import annotations
 
+import atexit as _atexit
+import os as _os
+import shutil as _shutil
+import tempfile as _tempfile
+
+# Prima di importare BHAM: registro, archivio e log dei test restano fuori dai dati veri.
+if "BHAM_DATA_DIR" not in _os.environ:
+    _os.environ["BHAM_DATA_DIR"] = _tempfile.mkdtemp(prefix="bham_test_")
+    _atexit.register(_shutil.rmtree, _os.environ["BHAM_DATA_DIR"], ignore_errors=True)
+
 import asyncio
 import csv
 import io
@@ -109,6 +119,16 @@ class TestRealBACnet(IsolatedCase):
     async def _override(self, object_type, instance, value, relinquish=False):
         from scanners.field_tools import bacnet_point_override
         return await bacnet_point_override(self.DEVICE, self.address, object_type, instance, value, 8, relinquish)
+
+    async def test_audit_records_the_value_the_device_declares(self):
+        """Forzatura accettata ma senza effetto, perché una priorità superiore prevale."""
+        from scanners.field_tools import bacnet_point_override
+        self.assertTrue((await self._override("analogOutput", 1, 80.0))["success"])
+        res = await bacnet_point_override(device_id=self.DEVICE, address=self.address, object_type="analogOutput",
+                                          instance=1, value=10.0, priority=12)
+        self.assertTrue(res["success"], res)
+        self.assertEqual(self.journal()[-1]["value_verified"], 80.0)
+        self.assertIn("80", res["message"])
 
     async def test_read_present_value(self):
         from scanners.field_tools import bacnet_point_read
@@ -375,7 +395,7 @@ class AsgiResponse:
         return json.loads(self.text)
 
 
-async def asgi_request(app, method, path, body=None) -> AsgiResponse:
+async def asgi_request(app, method, path, body=None, client="127.0.0.1", headers=()) -> AsgiResponse:
     """Richiesta HTTP all'app senza client esterni: httpx non è una dipendenza di BHAM."""
     path, _, query = path.partition("?")
     payload = b"" if body is None else json.dumps(body).encode()
@@ -392,8 +412,10 @@ async def asgi_request(app, method, path, body=None) -> AsgiResponse:
 
     await app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
                "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": query.encode(),
-               "root_path": "", "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json")],
-               "client": ("127.0.0.1", 5000), "server": ("127.0.0.1", 80)}, receive, send)
+               "root_path": "", "headers": [
+                   (k.encode(), v.encode()) for k, v in
+                   {"host": "127.0.0.1", "content-type": "application/json", **dict(headers)}.items()],
+               "client": (client, 5000), "server": ("127.0.0.1", 80)}, receive, send)
     return AsgiResponse(sent)
 
 

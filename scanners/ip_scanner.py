@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import itertools
 import platform
 import re
 import socket
@@ -89,11 +90,8 @@ def parse_target_ips(target: str) -> list[str]:
     try:
         if "/" in target:
             net = ipaddress.IPv4Network(target, strict=False)
-            hosts = list(net.hosts())
-            if not hosts:
-                hosts = [net.network_address]
-            if len(hosts) > 1024:
-                hosts = hosts[:1024]
+            # Mai materializzare l'intera rete: una /8 sono 16 milioni di oggetti.
+            hosts = list(itertools.islice(net.hosts(), 1024)) or [net.network_address]
             return [str(h) for h in hosts]
         else:
             ip = ipaddress.IPv4Address(target)
@@ -241,6 +239,23 @@ class IPScanner(BaseScanner):
         discovered_count = 0
         processed_count = 0
 
+        arp_lock = asyncio.Lock()
+        arp_table: dict[str, str] = {}
+        arp_read_at = float("-inf")
+
+        async def _arp_since(moment: float) -> dict[str, str]:
+            """
+            Tabella ARP letta dopo `moment`. Su Windows è un processo esterno:
+            va eseguito fuori dall'event loop e condiviso fra gli host in attesa.
+            """
+            nonlocal arp_table, arp_read_at
+            async with arp_lock:
+                if arp_read_at < moment:
+                    started = time.monotonic()
+                    arp_table = await asyncio.to_thread(read_os_arp_table)
+                    arp_read_at = started
+                return arp_table
+
         async def _probe_single_port(ip: str, port: int) -> bool:
             """Tenta una connessione TCP non bloccante su una porta specifica."""
             try:
@@ -301,7 +316,7 @@ class IPScanner(BaseScanner):
                 is_alive, rtt_ms = await _check_host_alive(ip)
 
                 # Se non ha risposto ai probe TCP, verifichiamo se è presente nella tabella ARP
-                arp_cache = read_os_arp_table()
+                arp_cache = await _arp_since(time.monotonic())
                 cached_mac = arp_cache.get(ip)
                 if cached_mac:
                     is_alive = True

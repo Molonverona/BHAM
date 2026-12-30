@@ -31,6 +31,7 @@ from api.routes import router
 from api.websockets import manager
 from core.config import settings
 from core.logger import logger
+from core.origin import is_authorised_site, is_loopback, is_trusted_local
 from core.priv_check import check_privileges
 from data.state import state
 
@@ -236,19 +237,28 @@ def create_app() -> FastAPI:
     # LAN Access Security Middleware (Zero-Config Localhost Exemption & QR Token Pairing)
     @app.middleware("http")
     async def lan_security_middleware(request: Request, call_next):
-        client_host = request.client.host if request.client else "127.0.0.1"
-        is_local = (
-            client_host in ("127.0.0.1", "::1", "localhost", "testclient")
-            or client_host.startswith("127.")
-        )
-        if is_local or not settings.lan_auth_required:
+        client_host = request.client.host if request.client else None
+        if is_trusted_local(client_host, request.headers):
+            return await call_next(request)
+        # Senza autenticazione LAN gli apparati della rete restano ammessi, ma
+        # non un sito esterno che passa dal browser di questo PC.
+        foreign_site = client_host is not None and is_loopback(client_host)
+        if not settings.lan_auth_required and not foreign_site:
+            return await call_next(request)
+        # Il preflight CORS non esegue nulla e non può portare il token.
+        if request.method == "OPTIONS":
             return await call_next(request)
 
         path = request.url.path
+        # Il QR contiene il token: varrebbe anche dopo aver tolto il sito dall'elenco.
+        if not path.startswith("/api/v1/network/qr") and is_authorised_site(client_host, request.headers):
+            return await call_next(request)
         # Allow static frontend assets, docs, and public status handshake
         if not path.startswith("/api/v1") and path not in ("/docs", "/redoc", "/openapi.json"):
             return await call_next(request)
-        if path in ("/api/v1/health", "/api/v1/network/qr-code", "/api/v1/network/qr"):
+        # Il QR code contiene il token: esporlo senza autenticazione lo
+        # consegnerebbe a chiunque sia sulla rete.
+        if path == "/api/v1/health":
             return await call_next(request)
 
         # Check authentication token
@@ -320,6 +330,10 @@ def build_arg_parser() -> "argparse.ArgumentParser":
                         help="non cercare una porta alternativa se quella richiesta è occupata")
     parser.add_argument("--check", action="store_true",
                         help="verifica preflight e motori di protocollo, poi esce (0 = OK, 1 = problemi)")
+    parser.add_argument("--setup", action="store_true",
+                        help="verifica e installa i componenti esterni (Npcap, driver, firewall), poi esce")
+    parser.add_argument("--yes", "-y", action="store_true",
+                        help="con --setup: procede senza chiedere conferma")
     parser.add_argument("--version", action="version",
                         version=f"BHAM {settings.app_version}")
     return parser
@@ -333,6 +347,13 @@ def _print_preflight(report) -> None:
         print(f"[ERRORE] {error}")
 
 
+def _confirm(question: str) -> bool:
+    try:
+        return input(question).strip().lower() not in ("n", "no")
+    except EOFError:
+        return False
+
+
 def run_cli(argv: list[str] | None = None) -> int:
     """Punto di ingresso a riga di comando, condiviso da sorgente e binario congelato."""
     import uvicorn
@@ -341,6 +362,11 @@ def run_cli(argv: list[str] | None = None) -> int:
     from core.preflight import run_preflight
 
     args = build_arg_parser().parse_args(argv)
+
+    if args.setup:
+        from core.companions import run_setup
+        print("Componenti esterni:")
+        return run_setup(lambda q: args.yes or _confirm(q))
 
     if args.demo:
         os.environ["BHAM_DEMO"] = "1"
@@ -396,6 +422,9 @@ def run_cli(argv: list[str] | None = None) -> int:
     # log di avvio, QR code di pairing e URL LAN riportino il valore corretto.
     settings.host = args.host
     settings.port = report.resolved_port
+    # Con l'auto-reload il processo figlio rilegge la configurazione da qui.
+    os.environ["BHAM_HOST"] = settings.host
+    os.environ["BHAM_PORT"] = str(settings.port)
 
     if not args.no_browser:
         open_browser_when_ready(f"http://localhost:{settings.port}", port=settings.port)

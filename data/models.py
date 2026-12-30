@@ -170,8 +170,24 @@ class KNXTelegram(BaseModel):
     priority: str = "low"                 # "system" | "urgent" | "normal" | "low"
 
 
+class MacClaim(BaseModel):
+    """Ciò che si sa di una scheda che risponde per un certo IP."""
+    mac: str
+    vendor: Optional[str] = None
+    hostname: Optional[str] = None
+    hostname_source: Optional[str] = None
+    open_ports: list[int] = Field(default_factory=list)
+    services: dict[int, str] = Field(default_factory=dict)
+    response_time_ms: Optional[float] = None
+    first_seen: datetime = Field(default_factory=utc_now)
+    last_seen: datetime = Field(default_factory=utc_now)
+    sightings: int = 0
+
+
 class IPHost(BaseModel):
     ip: str
+    # Una voce per ogni MAC visto su questo IP: due voci sono un'anomalia da segnalare.
+    mac_claims: list[MacClaim] = Field(default_factory=list)
     mac: Optional[str] = None
     vendor: Optional[str] = None
     hostname: Optional[str] = None

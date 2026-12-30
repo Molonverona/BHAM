@@ -104,7 +104,10 @@ class ProfileManager:
         if not name:
             raise ValueError("Il nome del profilo è obbligatorio.")
 
-        pid = data.get("id") or _slugify(name)
+        # L'identificativo diventa un nome di file: mai fidarsi di quello ricevuto.
+        pid = _slugify(str(data.get("id") or name))
+        if not pid:
+            raise ValueError("Il nome del profilo deve contenere lettere o cifre.")
         # Prevent overwriting builtin profiles with custom unless suffixed
         if pid in self._profiles_cache and self._profiles_cache[pid].get("is_builtin"):
             pid = f"{pid}_custom"
@@ -164,7 +167,9 @@ class ProfileManager:
         log.info("Profilo custom eliminato: %s", profile_id)
         return True
 
-    def apply_profile_to_slave(self, slave_id: int, profile_id: str) -> dict[str, Any]:
+    def apply_profile_to_slave(
+        self, slave_id: int, profile_id: str, device_key: Optional[str] = None,
+    ) -> dict[str, Any]:
         """
         Applies a profile to a Modbus slave in active state.
         Injects labels, units, and register mapping into state and MapsManager.
@@ -174,9 +179,9 @@ class ProfileManager:
             raise ValueError(f"Profilo '{profile_id}' non trovato nella libreria.")
 
         # Cerca il dispositivo tra quelli scoperti per slave_id
-        dev = state.modbus_devices.get(slave_id)
+        dev = state.modbus_devices.get(device_key) if device_key else None
         if not dev:
-            for d in state.modbus_devices.values():
+            for d in list(state.modbus_devices.values()):
                 if d.slave_id == slave_id:
                     dev = d
                     break
@@ -185,7 +190,6 @@ class ProfileManager:
             # Create placeholder if slave not yet discovered
             from data.models import ModbusDevice
             dev = ModbusDevice(slave_id=slave_id, state="active")
-            state.modbus_devices[slave_id] = dev
 
         # Enrich device metadata
         dev.vendor_name = profile.get("manufacturer") or dev.vendor_name
@@ -198,6 +202,7 @@ class ProfileManager:
         for pt in profile.get("points", []):
             pt_dict = {
                 "slave_id": slave_id,
+                "device_key": device_key if device_key in state.modbus_devices else "",
                 "address": pt.get("address"),
                 "name": pt.get("name"),
                 "type": pt.get("type", "holding"),
@@ -211,11 +216,12 @@ class ProfileManager:
 
             # Update dev.registers if present
             addr = pt.get("address")
-            if addr is not None and addr in dev.registers:
-                dev.registers[addr]["name"] = pt.get("name")
-                dev.registers[addr]["unit"] = pt.get("unit")
-                dev.registers[addr]["description"] = pt.get("description")
+            prefix = {"holding": "reg_", "input": "input_"}.get(str(pt.get("type", "holding")))
+            for key in (f"{prefix}{addr}", str(addr)):
+                if isinstance(dev.registers.get(key), dict):
+                    dev.registers[key].update({k: pt.get(k) for k in ("name", "unit", "description")})
 
+        state.upsert_modbus(dev)
         maps_manager.import_from_json(applied_points)
         log.info("Applicato profilo '%s' su slave #%d (%d registri mappati)", profile.get("name"), slave_id, len(applied_points))
 

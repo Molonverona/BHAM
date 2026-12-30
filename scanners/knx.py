@@ -160,7 +160,8 @@ def parse_cemi_frame(data: bytes) -> Optional[KNXTelegram]:
     dst_addr_str = format_knx_group_address(dst_raw) if dest_is_group else _format_knx_address(dst_raw)
 
     data_len = cemi[pos + 6]
-    if len(cemi) < pos + 7 + data_len:
+    # `data_len` non conta il byte TPCI: il telegramma finisce a pos + 8 + data_len.
+    if data_len < 1 or len(cemi) < pos + 8 + data_len:
         return None
 
     tpci = cemi[pos + 7]
@@ -181,7 +182,7 @@ def parse_cemi_frame(data: bytes) -> Optional[KNXTelegram]:
     if data_len == 1:
         payload_bytes = [apci_raw & 0x3F]
     else:
-        payload_bytes = list(cemi[pos + 9 : pos + 7 + data_len])
+        payload_bytes = list(cemi[pos + 9 : pos + 8 + data_len])
 
     raw_hex_str = " ".join(f"{b:02X}" for b in payload_bytes) if payload_bytes else ""
     dpt_guess, decoded_val, unit = decode_knx_dpt_value(service, payload_bytes)
@@ -461,22 +462,23 @@ class KNXGroupMonitor:
         except (AttributeError, OSError):
             pass
 
-        # Multicast membership per 224.0.23.12
-        try:
-            mreq = struct.pack("4s4s", socket.inet_aton(KNX_MULTICAST_GROUP), socket.inet_aton("0.0.0.0"))
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
-        except Exception as exc:
-            logger.debug("Impossibile impostare IP_ADD_MEMBERSHIP per KNX: %s", exc)
-
+        # Su un'altra porta il multicast KNX non arriva: meglio un avvio fallito
+        # di un monitor «in ascolto» che non riceverà mai nulla.
         try:
             sock.bind(("", port))
-        except Exception:
-            try:
-                sock.bind(("", 0))
-            except Exception as bind_err:
-                logger.warning("Impossibile avviare socket KNX Group Monitor: %s", bind_err)
-                sock.close()
-                return False
+        except OSError as bind_err:
+            logger.warning("Impossibile avviare KNX Group Monitor sulla porta %d: %s", port, bind_err)
+            sock.close()
+            return False
+
+        # Iscrizione sull'interfaccia scelta per la sessione, se impostata.
+        cfg = state.session_config
+        local_ip = cfg.scan_ip if cfg and cfg.scan_ip else "0.0.0.0"
+        try:
+            mreq = struct.pack("4s4s", socket.inet_aton(KNX_MULTICAST_GROUP), socket.inet_aton(local_ip))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        except OSError as exc:
+            logger.warning("KNX: iscrizione al gruppo multicast non riuscita, solo traffico unicast: %s", exc)
 
         transport, _ = await loop.create_datagram_endpoint(
             lambda: KNXGroupMonitorProtocol(self),

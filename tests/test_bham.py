@@ -6,12 +6,23 @@ Runs cleanly with standard Python unittest and -W error.
 
 from __future__ import annotations
 
+import atexit as _atexit
+import os as _os
+import shutil as _shutil
+import tempfile as _tempfile
+
+# Prima di importare BHAM: registro, archivio e log dei test restano fuori dai dati veri.
+if "BHAM_DATA_DIR" not in _os.environ:
+    _os.environ["BHAM_DATA_DIR"] = _tempfile.mkdtemp(prefix="bham_test_")
+    _atexit.register(_shutil.rmtree, _os.environ["BHAM_DATA_DIR"], ignore_errors=True)
+
 import asyncio
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -483,8 +494,8 @@ class TestSerialSniffer(unittest.TestCase):
         self.assertIn("/dev/ttyUSB0-1", state.modbus_devices)
         dev = state.modbus_devices["/dev/ttyUSB0-1"]
         self.assertIn("sniffed", dev.tags)
-        self.assertEqual(dev.registers["reg_0"], 1234)
-        self.assertEqual(dev.registers["reg_1"], 5678)
+        self.assertEqual(dev.registers["reg_100"]["raw_dec"], 1234)
+        self.assertEqual(dev.registers["reg_101"]["raw_dec"], 5678)
 
     def test_bacnet_mstp_frame_dissection(self):
         # Note: This test generates frames using the same CRC functions it tests,
@@ -633,7 +644,8 @@ class TestSerialSniffer(unittest.TestCase):
 
     def test_hardware_self_test_endpoint(self):
         async def _test():
-            res = await routes.hardware_self_test()
+            with mock.patch("core.hw_discovery.list_serial_ports", return_value=[]):
+                res = await routes.hardware_self_test()
             self.assertIn("overall", res)
             self.assertIn("serial", res)
             self.assertIn("network", res)
@@ -1102,7 +1114,8 @@ class TestHardwareDiscoveryV08(unittest.TestCase):
 
     def test_hardware_self_test_execution(self):
         from core.hw_discovery import run_hardware_self_test
-        res = run_hardware_self_test()
+        with mock.patch("core.hw_discovery.list_serial_ports", return_value=[]):
+            res = run_hardware_self_test()
         self.assertIn("overall", res)
         self.assertIn("serial", res)
         self.assertIn("network", res)
@@ -1655,7 +1668,7 @@ class TestProfileManager(unittest.TestCase):
 
         # Verify slave device in state
         from data.state import state
-        dev = state.modbus_devices.get(88)
+        dev = next((d for d in state.modbus_devices.values() if d.slave_id == 88), None)
         self.assertIsNotNone(dev)
         self.assertEqual(dev.vendor_name, "Test Corp")
 
@@ -1774,11 +1787,17 @@ class TestBACSFieldMasterV13(unittest.TestCase):
             iterations=10,
             timeout=0.1,
         ))
+        # Porta inesistente: nessuna trama è partita, quindi nessun verdetto sul cavo.
+        self.assertFalse(res["success"])
+        self.assertEqual(res["rating"], "NOT_EXECUTED")
+        self.assertNotIn("Verificare cablaggio", res["diagnosis"])
+
+        from core.simulator import simulator
+        with mock.patch.object(type(simulator), "is_active", mock.PropertyMock(return_value=True)):
+            res = asyncio.run(modbus_benchmark(protocol="rtu", port="/dev/ttyUSB0", slave_id=1, iterations=10))
         self.assertTrue(res["success"])
         self.assertEqual(res["iterations"], 10)
-        self.assertIn("packet_error_rate_pct", res)
-        self.assertIn("avg_latency_ms", res)
-        self.assertIn("rating", res)
+        self.assertEqual(res["packet_error_rate_pct"], 0.0)
         self.assertIn("diagnosis", res)
         self.assertEqual(len(res["latencies"]), 10)
 
@@ -1809,7 +1828,7 @@ class TestBACSFieldMasterV13(unittest.TestCase):
                 timeout=0.1,
             )
             bench_res = await routes.modbus_benchmark_endpoint(bench_req)
-            self.assertTrue(bench_res["success"])
+            self.assertEqual(bench_res["rating"], "NOT_EXECUTED")
             self.assertEqual(bench_res["iterations"], 5)
 
             # QR Code
@@ -1886,59 +1905,27 @@ class TestLANSecurityV11(unittest.TestCase):
         self.assertFalse(settings.verify_token(""))
         self.assertFalse(settings.verify_token(None))
 
-        # 2. Test logica middleware LAN su Request ASGI nativa (senza dipendenza da httpx)
-        # Helper per verificare autorizzazione
-        def check_auth(client_ip: str, path: str, headers: list[tuple[bytes, bytes]] = None, query: bytes = b""):
-            scope = {
-                "type": "http",
-                "method": "GET",
-                "client": (client_ip, 54321),
-                "headers": headers or [],
-                "path": path,
-                "query_string": query,
-            }
-            req = Request(scope)
-            client_host = req.client.host if req.client else "127.0.0.1"
-            is_local = (
-                client_host in ("127.0.0.1", "::1", "localhost", "testclient")
-                or client_host.startswith("127.")
-            )
-            if is_local or not settings.lan_auth_required:
-                return 200
-            p = req.url.path
-            if not p.startswith("/api/v1") and p not in ("/docs", "/redoc", "/openapi.json"):
-                return 200
-            if p in ("/api/v1/health", "/api/v1/network/qr-code", "/api/v1/network/qr"):
-                return 200
-            token = req.headers.get("X-BHAM-Token") or req.query_params.get("token")
-            if token and settings.verify_token(token):
-                return 200
-            return 401
+        # 2. Il middleware vero, non una sua copia: la copia continuava a passare
+        #    qualunque cosa facesse main.py.
+        import asyncio
+        from main import app
+        from tests.test_commissioning import asgi_request
 
-        # Localhost -> sempre 200 OK
-        self.assertEqual(check_auth("127.0.0.1", "/api/v1/state"), 200)
+        def status(client_ip: str, path: str, headers=()) -> int:
+            return asyncio.run(asgi_request(app, "GET", path, client=client_ip, headers=headers)).status_code
 
-        # Client remoto LAN senza token -> 401
-        self.assertEqual(check_auth("192.168.1.150", "/api/v1/state"), 401)
-
-        # Client remoto LAN con header corretto -> 200 OK
-        self.assertEqual(check_auth(
-            "192.168.1.150",
-            "/api/v1/state",
-            headers=[(b"x-bham-token", settings.api_token.encode())],
-        ), 200)
-
-        # Client remoto LAN con query param ?token= -> 200 OK
-        self.assertEqual(check_auth(
-            "192.168.1.150",
-            "/api/v1/state",
-            query=f"token={settings.api_token}".encode(),
-        ), 200)
-
-        # Endpoint pubblico /health accessibile da LAN senza token -> 200 OK
-        self.assertEqual(check_auth("192.168.1.150", "/api/v1/health"), 200)
-        # Endpoint pubblico /network/qr accessibile da LAN senza token -> 200 OK
-        self.assertEqual(check_auth("192.168.1.150", "/api/v1/network/qr"), 200)
+        token = settings.api_token
+        remote = "192.168.1.150"
+        with mock.patch.object(settings, "lan_auth_required", True):
+            self.assertEqual(status("127.0.0.1", "/api/v1/state"), 200)
+            self.assertEqual(status(remote, "/api/v1/state"), 401)
+            self.assertEqual(status(remote, "/api/v1/state", [("x-bham-token", token)]), 200)
+            self.assertEqual(status(remote, f"/api/v1/state?token={token}"), 200)
+            self.assertEqual(status(remote, "/api/v1/health"), 200)
+            # Il QR code contiene il token: senza token non va consegnato.
+            for path in ("/api/v1/network/qr", "/api/v1/network/qr-code"):
+                self.assertEqual(status(remote, path), 401)
+                self.assertEqual(status("127.0.0.1", path), 200)
 
 
 class TestKNXGroupMonitorAndFieldToolsV11(unittest.TestCase):

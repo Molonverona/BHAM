@@ -60,6 +60,13 @@ def release_session(session_id: str) -> None:
         _abort_events.pop(session_id, None)
 
 
+def session_aborted(session_id: str) -> bool:
+    """True se per la sessione è stato chiesto l'arresto."""
+    with _lock:
+        event = _abort_events.get(session_id)
+    return event is not None and event.is_set()
+
+
 def active_sessions() -> list[str]:
     """ID delle sessioni registrate e non ancora abortite."""
     with _lock:
@@ -81,9 +88,7 @@ class BaseScanner(ABC):
             _abort_events[self.session_id] = threading.Event()
 
     def is_aborted(self) -> bool:
-        with _lock:
-            event = _abort_events.get(self.session_id)
-        return event is not None and event.is_set()
+        return session_aborted(self.session_id)
 
     @abstractmethod
     async def scan(self, *args, **kwargs) -> None: ...

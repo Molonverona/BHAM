@@ -63,17 +63,103 @@ def _crc_valid(frame: bytes) -> bool:
     return calc == recv
 
 
+def _frame_lengths(data: bytes) -> set[int]:
+    """
+    Lunghezze (CRC incluso) che un frame Modbus RTU può avere, visti i suoi primi
+    byte. Vuoto se indirizzo o function code non sono plausibili.
+    """
+    if len(data) < 4 or not 1 <= data[0] <= 247:
+        return set()
+    fc = data[1]
+    if fc >= 0x80:
+        known = fc - 0x80 in (1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 15, 16, 17, 20, 21, 22, 23, 24, 43)
+        return {5} if known and 1 <= data[2] <= 0x0B else set()
+    counted = 5 + data[2]
+    if fc in (1, 2):
+        return {8, counted}
+    if fc in (3, 4):
+        return {8, counted} if data[2] and data[2] % 2 == 0 else {8}
+    if fc in (5, 6, 8):
+        return {8}
+    if fc == 7:
+        return {4, 5}
+    if fc == 11:
+        return {4, 8}
+    if fc in (12, 17):
+        return {4, counted}
+    if fc in (15, 16):
+        lengths = {8}
+        if len(data) > 6:
+            quantity = data[4] << 8 | data[5]
+            if data[6] == (2 * quantity if fc == 16 else (quantity + 7) // 8):
+                lengths.add(9 + data[6])
+        return lengths
+    if fc in (20, 21):
+        return {counted}
+    if fc == 22:
+        return {10}
+    if fc == 23:
+        return {counted, 13 + data[10]} if len(data) > 10 else {counted}
+    if fc == 24:
+        return {6, 6 + (data[2] << 8 | data[3])}
+    if fc == 43 and data[2] == 0x0E:
+        lengths = {7}
+        if len(data) > 7:
+            end = 8
+            for _ in range(data[7]):
+                if end + 1 >= len(data):
+                    return lengths
+                end += 2 + data[end + 1]
+            lengths.add(end + 2)
+        return lengths
+    return set()
+
+
+def find_modbus_frame(data: bytes, max_start: Optional[int] = None) -> Optional[tuple[int, int]]:
+    """
+    Primo intervallo [inizio:fine] che è un frame Modbus RTU: struttura coerente
+    e CRC valido. Il solo CRC non basta: su 512 byte ci sono circa 98 000
+    sotto-intervalli e uno su 65 536 combacia per caso.
+    """
+    starts = len(data) - 3 if max_start is None else min(len(data) - 3, max_start)
+    for start in range(starts):
+        window = bytes(data[start:start + 256])
+        for length in sorted(_frame_lengths(window)):
+            if 4 <= length <= len(window) and _crc_valid(window[:length]):
+                return start, start + length
+    return None
+
+
 def _looks_like_modbus_rtu(data: bytes) -> bool:
+    """True se il buffer contiene almeno un frame Modbus RTU completo."""
+    return find_modbus_frame(data) is not None
+
+
+def _device_answered(rr: Any) -> bool:
     """
-    Heuristic: scan a raw byte buffer for any 4+ byte sub-frame with valid CRC.
-    Tries every possible start offset and length.
+    Anche un'eccezione prova che il dispositivo c'è: chi non espone l'holding 0
+    risponde «indirizzo illegale». Fanno eccezione 0x0A e 0x0B, con cui è il
+    gateway a dire che dietro di sé non ha risposto nessuno.
     """
-    n = len(data)
-    for start in range(n - 3):
-        for end in range(start + 4, min(start + 256, n) + 1):
-            if _crc_valid(data[start:end]):
-                return True
-    return False
+    from pymodbus.pdu import ExceptionResponse
+
+    if rr is None:
+        return False
+    if isinstance(rr, ExceptionResponse):
+        return rr.exception_code not in (0x0A, 0x0B)
+    return not rr.isError()
+
+
+def _serial_open_error(port: str) -> Optional[str]:
+    """Motivo per cui la porta non si apre, o None. Bloccante."""
+    try:
+        import serial
+        serial.Serial(port=port, timeout=0.1).close()
+    except ImportError:
+        return "Libreria pyserial non installata."
+    except (OSError, ValueError) as exc:  # SerialException deriva da OSError
+        return f"Porta seriale {port} non utilizzabile: {exc}"
+    return None
 
 
 def parse_modbus_tcp_ports(spec: Any) -> list[int]:
@@ -136,6 +222,11 @@ class ModbusScanner(BaseScanner):
     async def scan(self, *args, **kwargs) -> None:
         pass  # satisfies ABC
 
+    def _fail(self, message: str) -> None:
+        self._log.error(message)
+        state.update_session(self.session_id, error_message=message)
+        state.finish_session(self.session_id, ScanStatus.ERROR)
+
     # =========================================================================
     # RTU
     # =========================================================================
@@ -144,6 +235,12 @@ class ModbusScanner(BaseScanner):
         log = self._log.getChild("rtu")
         state.update_session(self.session_id, status=ScanStatus.RUNNING, progress_pct=0.0)
         log.info("═══ Modbus RTU scan START – port=%s ═══", req.port)
+
+        # Una porta che non si apre non è un bus vuoto.
+        problem = await asyncio.to_thread(_serial_open_error, req.port)
+        if problem:
+            self._fail(problem)
+            return
 
         # ── Step 1: Phase Zero ───────────────────────────────────────────────
         locked: Optional[dict] = await self._phase_zero(req.port, req.baudrates)
@@ -180,9 +277,11 @@ class ModbusScanner(BaseScanner):
             parity=Parity(locked["parity"]),
             stopbits=locked["stopbits"],
         )
-        await self._full_sweep_rtu(req.port, locked, serial_params, req.id_range)
+        found = await self._full_sweep_rtu(req.port, locked, serial_params, req.id_range)
+        if found is None:
+            self._fail(f"Porta seriale {req.port} non più disponibile durante la scansione.")
+            return
 
-        found = sum(1 for k in state.modbus_devices if k.startswith(req.port))
         log.info("═══ RTU scan DONE – %d device(s) found ═══", found)
         state.finish_session(self.session_id, ScanStatus.COMPLETED)
 
@@ -228,7 +327,7 @@ class ModbusScanner(BaseScanner):
         buf = bytearray()
         deadline = time.monotonic() + duration
         try:
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline and not self.is_aborted():
                 chunk = ser.read(256)
                 if chunk:
                     buf.extend(chunk)
@@ -286,9 +385,11 @@ class ModbusScanner(BaseScanner):
 
         try:
             for sid in spy_ids:
+                if self.is_aborted():
+                    break
                 try:
                     rr = client.read_holding_registers(0, count=1, device_id=sid)
-                    if rr and not rr.isError():
+                    if _device_answered(rr):
                         return sid
                 except Exception:
                     continue
@@ -304,10 +405,10 @@ class ModbusScanner(BaseScanner):
         params: dict,
         serial_params: SerialParams,
         id_range: list[int],
-    ) -> None:
+    ) -> Optional[int]:
         """
         Sweep *id_range* sequentially (RTU bus is half-duplex).
-        Reports progress to state after each probe.
+        Reports progress to state after each probe. Ritorna i dispositivi trovati, None se la porta non si apre.
         """
         log = self._log.getChild("sweep")
         loop = asyncio.get_event_loop()
@@ -327,7 +428,7 @@ class ModbusScanner(BaseScanner):
         connected = await loop.run_in_executor(None, client.connect)
         if not connected:
             log.error("Cannot open serial port for full sweep: %s", port)
-            return
+            return None
 
         try:
             for idx, sid in enumerate(id_range):
@@ -352,6 +453,7 @@ class ModbusScanner(BaseScanner):
                 )
         finally:
             await loop.run_in_executor(None, client.close)
+        return found_count
 
     def _probe_slave_shared(
         self,
@@ -361,14 +463,14 @@ class ModbusScanner(BaseScanner):
     ) -> Optional[ModbusDevice]:
         """
         Attempt to read holding register 0 from *slave_id*.
-        Falls back to Read Device Identification (FC 43) on error.
+        An exception reply counts as presence (see `_device_answered`).
         """
         try:
             t0 = time.monotonic()
             rr = client.read_holding_registers(0, count=1, device_id=slave_id)
             elapsed_ms = (time.monotonic() - t0) * 1000
 
-            if rr and not rr.isError():
+            if _device_answered(rr):
                 return ModbusDevice(
                     slave_id=slave_id,
                     protocol=Protocol.MODBUS_RTU,
@@ -424,7 +526,7 @@ class ModbusScanner(BaseScanner):
         found_count = 0
         done_count = 0
 
-        async def _scan_one(host: str, port: int) -> Optional[ModbusDevice]:
+        async def _scan_one(host: str, port: int) -> list[ModbusDevice]:
             async with sem:
                 loop = asyncio.get_event_loop()
                 return await loop.run_in_executor(
@@ -447,12 +549,12 @@ class ModbusScanner(BaseScanner):
             )
             for t in done:
                 try:
-                    device = t.result()
+                    devices = t.result()
                 except Exception:
-                    device = None
+                    devices = []
                 done_count += 1
 
-                if device:
+                for device in devices:
                     state.upsert_modbus(device)
                     found_count += 1
                     log.info("  ✓ %s:%d  unit=%d  [%.1f ms]",
@@ -470,35 +572,38 @@ class ModbusScanner(BaseScanner):
 
     def _probe_tcp_host(
         self, host: str, port: int, unit_ids: list[int]
-    ) -> Optional[ModbusDevice]:
+    ) -> list[ModbusDevice]:
+        """Tutti gli Unit ID che rispondono: dietro un gateway sono apparati distinti."""
+        found: list[ModbusDevice] = []
         try:
             from pymodbus.client import ModbusTcpClient
         except ImportError:
-            return None
+            return found
 
         client = ModbusTcpClient(host, port=port, timeout=settings.modbus_tcp_timeout)
         if not client.connect():
-            return None
+            return found
 
         try:
             for uid in unit_ids:
+                if self.is_aborted():
+                    break
                 t0 = time.monotonic()
                 try:
                     rr = client.read_holding_registers(0, count=1, device_id=uid)
-                    if rr and not rr.isError():
-                        elapsed_ms = (time.monotonic() - t0) * 1000
-                        return ModbusDevice(
-                            slave_id=uid,
-                            protocol=Protocol.MODBUS_TCP,
-                            ip=host,
-                            tcp_port=port,
-                            response_time_ms=round(elapsed_ms, 2),
-                        )
                 except Exception:
                     continue
+                if _device_answered(rr):
+                    found.append(ModbusDevice(
+                        slave_id=uid,
+                        protocol=Protocol.MODBUS_TCP,
+                        ip=host,
+                        tcp_port=port,
+                        response_time_ms=round((time.monotonic() - t0) * 1000, 2),
+                    ))
         finally:
             client.close()
-        return None
+        return found
 
 
 # =========================================================================
@@ -591,6 +696,18 @@ async def smart_register_scan(
     Isola i blocchi con registri attivi da quelli con eccezione 0x02 (Illegal Data Address).
     Restituisce i registri con valori dec, hex, int16 signed e float32.
     """
+    from core.simulator import simulator
+    if simulator.is_active:
+        # In Demo Mode nessuna porta vera, come per letture e scritture rapide.
+        registers = simulator.scan_modbus_registers(simulator.resolve_slave(slave_id, ip))
+        return {
+            "slave_id": slave_id,
+            "endpoint": ip or port,
+            "elapsed_ms": 0.0,
+            "found_count": len(registers),
+            "registers": registers,
+        }
+
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(
         None,
@@ -680,9 +797,11 @@ def _smart_register_scan_sync(
                                 "float32": f32,
                             })
                     else:
-                        # Se il blocco da 10 fallisce, tenta i primi 2 singolarmente
-                        if curr < start_addr + 4:
-                            for single_addr in range(curr, min(curr + 3, end_addr + 1)):
+                        # Un'eccezione dice che almeno un registro del blocco non
+                        # esiste, non che manchino tutti: si provano uno a uno. Se
+                        # invece non risponde nessuno, insistere costa solo timeout.
+                        if _device_answered(rr):
+                            for single_addr in range(curr, curr + count):
                                 try:
                                     srr = client.read_holding_registers(single_addr, count=1, device_id=slave_id)
                                     if srr and not srr.isError() and hasattr(srr, "registers"):
@@ -725,7 +844,11 @@ def _smart_register_scan_sync(
         # Aggiorna il dispositivo in AppState se presente
         with state._state_lock:
             for dev in state.modbus_devices.values():
-                if dev.slave_id == slave_id:
+                if is_tcp:
+                    same = dev.ip == ip and dev.tcp_port == tcp_port
+                else:
+                    same = dev.serial_params is not None and dev.serial_params.port == (port or DEFAULT_SERIAL_PORT)
+                if same and dev.slave_id == slave_id:
                     dev.registers = {("reg_" if r["type"] == "holding" else "input_") + str(r["address"]): r
                                      for r in found_registers}
                     break

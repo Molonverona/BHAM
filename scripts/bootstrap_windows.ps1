@@ -26,7 +26,7 @@ $PYTHON_VERSION = "3.12.8"
 $PYTHON_URL = "https://www.python.org/ftp/python/$PYTHON_VERSION/python-$PYTHON_VERSION-amd64.exe"
 $PYTHON_TARGET = "$env:TEMP\python-$PYTHON_VERSION-amd64.exe"
 
-$NPCAP_VERSION = "1.80"
+$NPCAP_VERSION = "1.90"
 $NPCAP_URL = "https://npcap.com/dist/npcap-$NPCAP_VERSION.exe"
 $NPCAP_TARGET = "$env:TEMP\npcap-$NPCAP_VERSION.exe"
 
@@ -164,14 +164,21 @@ if ($InstallNpcap) {
         Write-Info "URL: $NPCAP_URL"
         try {
             $wc = New-Object System.Net.WebClient
-            $wc.Headers.Add("User-Agent", "BHAM-Bootstrap/1.5.0")
+            $wc.Headers.Add("User-Agent", "BHAM-Bootstrap/1.6.1")
             $wc.DownloadFile($NPCAP_URL, $NPCAP_TARGET)
         } catch {
-            Invoke-WebRequest -Uri $NPCAP_URL -OutFile $NPCAP_TARGET -UseBasicParsing -UserAgent "BHAM-Bootstrap/1.5.0"
+            Invoke-WebRequest -Uri $NPCAP_URL -OutFile $NPCAP_TARGET -UseBasicParsing -UserAgent "BHAM-Bootstrap/1.6.1"
         }
 
         if (-not (Test-Path $NPCAP_TARGET)) {
             Write-Err "Impossibile scaricare l'installer di Npcap. Visita manualmente https://npcap.com"
+            exit 1
+        }
+
+        $signature = Get-AuthenticodeSignature -LiteralPath $NPCAP_TARGET
+        if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch 'O="?(Nmap Software LLC|Insecure\.Com LLC)') {
+            Remove-Item -LiteralPath $NPCAP_TARGET -Force
+            Write-Err "Firma digitale di Npcap non valida: file eliminato."
             exit 1
         }
 

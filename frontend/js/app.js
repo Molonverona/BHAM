@@ -389,6 +389,13 @@ function handleEvent(msg) {
       upsertHostDevice(msg.host);
       if (window.BhamAudio) BhamAudio.playDeviceFound();
       break;
+    case "ip_conflict": {
+      if (window.BhamAudio) BhamAudio.playWarning();
+      const macs = msg.claims.map(c => `${c.mac} (${c.vendor || "costruttore sconosciuto"})`).join(" e ");
+      showToast(`${msg.ip}: rispondono ${msg.claims.length} MAC diversi`, "error", 10000);
+      log(`[WARN] [ARP] Possibile conflitto IP su ${msg.ip}: ${macs}. Dati di ogni scheda in Device Lens e in Diagnosi.`, "WARNING");
+      break;
+    }
     case "device_commissioning_updated":
       if (typeof handleCommissioningUpdated === "function") {
         handleCommissioningUpdated(msg);
@@ -567,7 +574,20 @@ function applyConfig(cfg) {
 
 // ── Telemetry & Progress Strip ────────────────────────────────────────────────
 
+const sessionStatus = {}; // id sessione → ultimo stato ricevuto
+
+/** Attende la fine reale di una scansione; null se non arriva entro il limite. */
+async function waitForSession(id, limitMs = 15 * 60000) {
+  const end = Date.now() + limitMs;
+  while (Date.now() < end) {
+    if (["completed", "aborted", "error"].includes(sessionStatus[id])) return sessionStatus[id];
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return null;
+}
+
 function updateTelemetryProgress(session) {
+  if (session.id) sessionStatus[session.id] = session.status;
   const pct = Math.round(session.progress_pct ?? 0);
   const found = session.found_devices ?? (store.modbus.length + store.bacnet.length + store.knx.length + store.hosts.length);
   const status = session.status ?? "idle";
@@ -607,6 +627,13 @@ function updateTelemetryProgress(session) {
     if (wasRunning && window.BhamAudio) {
       BhamAudio.playScanComplete();
     }
+  } else if (status === "error") {
+    clearInterval(scanTimerInterval);
+    scanStartTime = null;
+    const why = session.error_message || session.errors?.[0] || "scansione interrotta da un errore";
+    if (pSum) pSum.textContent = `Errore: ${why}`;
+    showToast(`Scansione non riuscita: ${why}`, "error", 8000);
+    resetAllRackLeds();
   } else if (status === "aborted") {
     clearInterval(scanTimerInterval);
     scanStartTime = null;
@@ -683,7 +710,7 @@ function openConsoleTab(tab) {
 // ── In-Memory Data Upserts ─────────────────────────────────────────────────────
 
 function upsertModbusDevice(d) {
-  const idx = store.modbus.findIndex(x => x.slave_id === d.slave_id && x.protocol === d.protocol);
+  const idx = store.modbus.findIndex(x => modbusKey(x) === modbusKey(d));
   if (idx >= 0) store.modbus[idx] = d;
   else store.modbus.push(d);
 
@@ -801,11 +828,10 @@ function renderCommissioningPill(d, proto) {
     label = "🔴 Non Conf.";
     cls = "bham-comm-pill-fail";
   }
-  const id = proto === "modbus" ? d.slave_id : (proto === "bacnet" ? d.device_id : (proto === "knx" ? d.individual_address : d.ip));
-  const rawName = d.vendor_name || d.device_name || d.hostname || `ID ${id}`;
-  const devName = escapeHtml(rawName).replace(/'/g, "\\'");
+  const id = deviceRef(proto, d);
+  const devName = d.vendor_name || d.device_name || d.hostname || `ID ${id}`;
   const notesAttr = d.commissioning_notes ? ` title="${escapeHtml(d.commissioning_notes)}"` : ' title="Clicca per registrare il collaudo As-Built"';
-  return `<td><button type="button" onclick="openCommissioningModal('${proto}', '${id}', '${devName}')" class="bham-comm-pill ${cls}" style="cursor:pointer;border:none"${notesAttr}>${label}</button></td>`;
+  return `<td><button type="button" onclick="openCommissioningModal(${jsArg(proto)}, ${jsArg(id)}, ${jsArg(devName)})" class="bham-comm-pill ${cls}" style="cursor:pointer;border:none"${notesAttr}>${label}</button></td>`;
 }
 
 function renderModbusTable() {
@@ -829,12 +855,12 @@ function renderModbusTable() {
       <tr>
         <td class="cell-mono color-modbus" style="font-weight:700">${d.slave_id}</td>
         <td><span class="bham-badge-proto ${proto === 'TCP' ? 'proto-tcp' : 'proto-rtu'}">${proto}</span></td>
-        <td class="cell-mono cell-text-main">${endpoint}</td>
+        <td class="cell-mono cell-text-main">${escapeHtml(endpoint)}</td>
         <td class="cell-mono cell-latency">${ms}</td>
-        <td class="cell-text-main">${vendor}</td>
+        <td class="cell-text-main">${escapeHtml(vendor)}</td>
         <td><span class="bham-status-badge bham-status-online"><span class="bham-status-dot"></span>Online</span></td>
         ${renderCommissioningPill(d, 'modbus')}
-        <td><button type="button" onclick="inspectModbusSlave(${d.slave_id})" class="bham-table-action-btn">${detailsTxt}</button></td>
+        <td><button type="button" onclick="inspectModbusSlave(${jsArg(modbusKey(d))})" class="bham-table-action-btn">${detailsTxt}</button></td>
       </tr>
     `;
   }).join("");
@@ -853,15 +879,15 @@ function renderBACnetTable() {
     const fw = d.firmware_revision ? (d.firmware_revision.startsWith('v') ? d.firmware_revision : `v${d.firmware_revision}`) : "—";
     const objCount = d.object_list?.length ? `${d.object_list.length} obj` : "—";
     const isBbmd = Boolean(d.bbmd_routed || (d.tags && d.tags.includes('bbmd_routed')));
-    const bbmdBadge = isBbmd ? `<span class="bham-badge-proto" style="font-size:10px;margin-left:5px;vertical-align:middle;background:rgba(6,182,212,0.18);color:#06b6d4;border:1px solid rgba(6,182,212,0.4)" title="Dispositivo traversato via router BBMD ${d.routed_via || ''}">BBMD</span>` : "";
+    const bbmdBadge = isBbmd ? `<span class="bham-badge-proto" style="font-size:10px;margin-left:5px;vertical-align:middle;background:rgba(6,182,212,0.18);color:#06b6d4;border:1px solid rgba(6,182,212,0.4)" title="Dispositivo traversato via router BBMD ${escapeHtml(d.routed_via)}">BBMD</span>` : "";
 
     return `
       <tr>
         <td class="cell-mono color-bacnet" style="font-weight:700">${d.device_id}${bbmdBadge}</td>
-        <td class="cell-mono cell-text-main">${d.address}</td>
-        <td class="cell-text-main">${d.vendor_name || "—"}</td>
-        <td class="cell-text-muted">${d.model_name || "—"}</td>
-        <td class="cell-mono cell-text-dim">${fw}</td>
+        <td class="cell-mono cell-text-main">${escapeHtml(d.address)}</td>
+        <td class="cell-text-main">${escapeHtml(d.vendor_name || "—")}</td>
+        <td class="cell-text-muted">${escapeHtml(d.model_name || "—")}</td>
+        <td class="cell-mono cell-text-dim">${escapeHtml(fw)}</td>
         <td class="cell-mono cell-text-main" style="font-weight:600">${objCount}</td>
         ${renderCommissioningPill(d, 'bacnet')}
         <td><button type="button" onclick="inspectBACnetDevice(${d.device_id})" class="bham-table-action-btn">🔍 Oggetti</button></td>
@@ -882,12 +908,12 @@ function renderKNXTable() {
   tb.innerHTML = rows.map(k => {
     return `
       <tr>
-        <td class="cell-mono color-knx" style="font-weight:700">${k.individual_address}</td>
-        <td class="cell-mono cell-text-main">${k.ip_address}:${k.port}</td>
-        <td class="cell-text-main">${k.device_name || "KNXnet/IP Device"}</td>
-        <td class="cell-mono cell-text-dim">${k.serial_number || "—"}</td>
-        <td class="cell-mono cell-text-dim">${k.mac_address || "—"}</td>
-        <td><span class="bham-badge-proto proto-knx">${k.medium || "TP1"}</span></td>
+        <td class="cell-mono color-knx" style="font-weight:700">${escapeHtml(k.individual_address)}</td>
+        <td class="cell-mono cell-text-main">${escapeHtml(`${k.ip_address}:${k.port}`)}</td>
+        <td class="cell-text-main">${escapeHtml(k.device_name || "KNXnet/IP Device")}</td>
+        <td class="cell-mono cell-text-dim">${escapeHtml(k.serial_number || "—")}</td>
+        <td class="cell-mono cell-text-dim">${escapeHtml(k.mac_address || "—")}</td>
+        <td><span class="bham-badge-proto proto-knx">${escapeHtml(k.medium || "TP1")}</span></td>
         ${renderCommissioningPill(k, 'knx')}
       </tr>
     `;
@@ -915,7 +941,7 @@ function renderHostsTable() {
       : `<span class="cell-text-dim">Generico</span>`;
 
     const hostLabel = h.hostname
-      ? `<span style="font-weight:600">${escapeHtml(h.hostname)}</span> ${h.hostname_source ? `<span class="bham-service-tag tag-web" style="font-size:9px">${h.hostname_source.toUpperCase()}</span>` : ''}`
+      ? `<span style="font-weight:600">${escapeHtml(h.hostname)}</span> ${h.hostname_source ? `<span class="bham-service-tag tag-web" style="font-size:9px">${escapeHtml(h.hostname_source.toUpperCase())}</span>` : ''}`
       : `<span class="cell-text-dim">—</span>`;
 
     // Servizi BACS
@@ -932,7 +958,7 @@ function renderHostsTable() {
         return `<span class="bham-service-tag ${tagClass}">${escapeHtml(s)}</span>`;
       }).join(" ");
     } else if (h.open_ports && h.open_ports.length > 0) {
-      servicesHtml = h.open_ports.map(p => `<span class="bham-service-tag tag-web">Port ${p}</span>`).join(" ");
+      servicesHtml = h.open_ports.map(p => `<span class="bham-service-tag tag-web">Port ${escapeHtml(p)}</span>`).join(" ");
     } else {
       servicesHtml = `<span class="cell-text-dim">—</span>`;
     }
@@ -941,15 +967,16 @@ function renderHostsTable() {
 
     return `
       <tr>
-        <td class="cell-mono color-network" style="font-weight:600">${h.ip}</td>
-        <td class="cell-mono cell-text-dim">${h.mac || "—"}</td>
+        <td class="cell-mono color-network" style="font-weight:600">${escapeHtml(h.ip)}</td>
+        <td class="cell-mono cell-text-dim">${escapeHtml(h.mac || "—")}${h.mac_claims?.length > 1
+          ? ` <span class="bham-badge-warn" title="${escapeHtml(h.mac_claims.map(c => c.mac).join(", "))}">⚠ ${h.mac_claims.length} MAC</span>` : ""}</td>
         <td>${vendorBadge}</td>
         <td class="cell-mono cell-text-main">${hostLabel}</td>
         <td>${servicesHtml}</td>
         <td class="cell-mono cell-text-dim">${latency}</td>
         ${renderCommissioningPill(h, 'hosts')}
         <td>
-          <button onclick="openDeviceLens('${h.ip}')" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Apri 1-Click Device Lens">🔍 Lens</button>
+          <button onclick="openDeviceLens(${jsArg(h.ip)})" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Apri 1-Click Device Lens">🔍 Lens</button>
         </td>
       </tr>
     `;
@@ -1251,13 +1278,17 @@ function handlePromptKey(e) {
     const input = document.getElementById("prompt-input");
     const cmd = input.value.trim();
     if (!cmd) return;
-    log(`&gt; ${cmd}`);
+    log(`> ${cmd}`);
     input.value = "";
 
     if (cmd.startsWith("ping ")) {
       const ip = cmd.replace("ping ", "").trim();
-      log(`[NET] Ping ${ip} (echo request inviato)...`);
-      setTimeout(() => log(`[NET] Risposta da ${ip}: tempo=1.42ms TTL=64`), 350);
+      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+        log("[WARN] Indicare un indirizzo IPv4, ad esempio: ping 192.168.1.10");
+      } else {
+        log(`[NET] Verifica di ${ip}: se risponde compare tra gli host IP...`);
+        postAPI("/scan/ip", { subnet: `${ip}/32` });
+      }
     } else if (cmd === "status") {
       log(`[NET] Modbus: ${store.modbus.length} | BACnet: ${store.bacnet.length} | KNX: ${store.knx.length} | Hosts: ${store.hosts.length}`);
     } else if (cmd === "clear") {
@@ -1275,30 +1306,16 @@ function handlePromptKey(e) {
 // ── In-Memory CSV Export ───────────────────────────────────────────────────────
 
 function exportCSV() {
-  const lines = ["Protocol,Identifier,Address/Endpoint,Vendor/Name,Model/Serial,Details,Status"];
-
-  store.modbus.forEach(d => {
-    const endpoint = d.ip ? `${d.ip}:${d.tcp_port || 502}` : (d.serial_params?.port ? `${d.serial_params.port}:${d.slave_id}` : `ID:${d.slave_id}`);
-    lines.push(`Modbus,${d.slave_id},"${endpoint}","${d.vendor_name || ''}","${d.model_name || ''}","${d.response_time_ms ? d.response_time_ms.toFixed(1) + 'ms' : ''}",Online`);
-  });
-
-  store.bacnet.forEach(d => {
-    lines.push(`BACnet,${d.device_id},"${d.address}","${d.vendor_name || ''}","${d.model_name || ''}","${d.firmware_revision || ''}",Online`);
-  });
-
-  store.knx.forEach(k => {
-    lines.push(`KNX,${k.individual_address},"${k.ip_address}:${k.port}","${k.device_name || ''}","${k.serial_number || ''}","${k.medium || 'TP1'}",Online`);
-  });
-
-  store.hosts.forEach(h => {
-    lines.push(`ARP_Host,"${h.ip}","${h.mac || ''}","${guessOuiVendor(h.mac)}","${h.hostname || ''}","${h.first_seen || ''}",Online`);
-  });
-
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `bham_discovery_${new Date().toISOString().substring(0, 10)}.csv`;
-  a.click();
+  const rows = [
+    ...store.modbus.map(d => ["Modbus", d.slave_id,
+      d.ip ? `${d.ip}:${d.tcp_port || 502}` : (d.serial_params?.port ? `${d.serial_params.port}:${d.slave_id}` : `ID:${d.slave_id}`),
+      d.vendor_name, d.model_name, d.response_time_ms ? d.response_time_ms.toFixed(1) + "ms" : ""]),
+    ...store.bacnet.map(d => ["BACnet", d.device_id, d.address, d.vendor_name, d.model_name, d.firmware_revision]),
+    ...store.knx.map(k => ["KNX", k.individual_address, `${k.ip_address}:${k.port}`, k.device_name, k.serial_number, k.medium || "TP1"]),
+    ...store.hosts.map(h => ["ARP_Host", h.ip, h.mac, h.vendor || guessOuiVendor(h.mac), h.hostname, h.first_seen]),
+  ].map(r => [...r, "Online"]);
+  downloadCsv(["Protocol", "Identifier", "Address/Endpoint", "Vendor/Name", "Model/Serial", "Details", "Status"], rows,
+    `bham_discovery_${new Date().toISOString().substring(0, 10)}.csv`);
   log("[OK] [DONE] Esportazione CSV completata con successo.");
 }
 
@@ -1311,7 +1328,16 @@ async function postAPI(path, body) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const data = await r.json();
+    const data = await r.json().catch(() => null);
+    if (!r.ok) {
+      // `detail` è un testo, l'oggetto di un 409 o l'elenco di un 422.
+      const d = data?.detail;
+      const error = (typeof d === "string" && d) || d?.detail || d?.[0]?.msg || `Richiesta rifiutata (HTTP ${r.status})`;
+      log(`[ERROR] ${error}`);
+      showToast(error, "error", 6000);
+      if (path.startsWith("/scan/")) resetAllRackLeds();
+      return { success: false, status: "error", error };
+    }
     if (data && data.status === "safe_mode_locked") {
       showToast(data.error || "Safe Mode ATTIVO: sbloccare Safe Mode per consentire manovre di scrittura.", "warning");
       openSafeModeModal();
@@ -1323,18 +1349,40 @@ async function postAPI(path, body) {
   }
 }
 
+/** «5», «1 - 32», «1-5, 9» → elenco di ID; vuoto se qualcosa non è valido. */
+function parseIdRange(text) {
+  const ids = new Set();
+  for (const part of String(text).split(/[,;]/)) {
+    const m = /^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/.exec(part);
+    if (!m) return [];
+    const from = Number(m[1]), to = Number(m[2] ?? m[1]);
+    if (from < 1 || to > 247 || from > to) return [];
+    for (let i = from; i <= to; i++) ids.add(i);
+  }
+  return [...ids];
+}
+
 function startRTU() {
   const rawRange = document.getElementById("rtu-id-range")?.value.trim() || "1 - 247";
-  const [startS, endS] = rawRange.split(/[-–]/).map(s => parseInt(s.trim()));
-  const start = isNaN(startS) ? 1 : startS;
-  const end   = isNaN(endS) ? 247 : endS;
-  const ids   = Array.from({ length: end - start + 1 }, (_, i) => start + i);
+  const ids = parseIdRange(rawRange);
+  if (!ids.length) {
+    showToast("Range ID non valido: usare ad esempio «1 - 32» oppure «5, 7, 10 - 12».", "warning");
+    return;
+  }
   const port  = document.getElementById("setup-port")?.value.trim() || "/dev/ttyUSB0";
 
   openConsoleTab("log");
   setRackLed("rtu", "scanning");
-  log(`[MODBUS] Avvio scansione RTU range [${start}..${end}] su ${port}...`);
-  postAPI("/scan/modbus/rtu", { port, baudrates: [9600, 19200], id_range: ids });
+  // Prima la velocità dichiarata per l'impianto, poi quelle più comuni.
+  const baud = parseInt(document.getElementById("setup-baud")?.value) || store.config?.serial_baudrate || 9600;
+  const parity = document.getElementById("setup-parity")?.value || store.config?.serial_parity || "N";
+  const stop = parseInt(document.getElementById("setup-stop")?.value) || 1;
+  log(`[MODBUS] Avvio scansione RTU ID ${rawRange} su ${port} (prima ${baud} 8${parity}${stop})...`);
+  return postAPI("/scan/modbus/rtu", {
+    port, id_range: ids, stopbits: [stop],
+    baudrates: [...new Set([baud, 9600, 19200])],
+    parities: [...new Set([parity, "N", "E"])],
+  });
 }
 
 // ── Console Tabs (Live Log vs RS485 Inspector vs KNX Monitor) ───────────────
@@ -1541,26 +1589,9 @@ function exportKNXTelegramsCSV() {
     return;
   }
   const headers = ["Timestamp", "Priority", "Source_Address", "Destination_Group", "Service", "Raw_Hex", "Decoded_Value", "Unit", "DPT_Guess", "Hop_Count"];
-  const rows = knxTelegrams.map(t => [
-    `"${t.timestamp || ''}"`,
-    t.priority || "",
-    t.source_address || "",
-    t.destination_group || "",
-    t.service || "",
-    `"${t.raw_hex || ''}"`,
-    t.decoded_value !== null ? t.decoded_value : "",
-    `"${t.unit || ''}"`,
-    t.dpt_guess || "",
-    t.hop_count !== undefined ? t.hop_count : ""
-  ]);
-  const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
-  const encodedUri = encodeURI(csvContent);
-  const link = document.createElement("a");
-  link.setAttribute("href", encodedUri);
-  link.setAttribute("download", `bham_knx_telegrams_${new Date().toISOString().slice(0, 10)}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  const rows = knxTelegrams.map(t => [t.timestamp, t.priority, t.source_address, t.destination_group, t.service,
+    t.raw_hex, t.decoded_value, t.unit, t.dpt_guess, t.hop_count]);
+  downloadCsv(headers, rows, `bham_knx_telegrams_${new Date().toISOString().slice(0, 10)}.csv`);
 }
 
 // ── Serial Sniffer (RS485 Zero-TX) ───────────────────────────────────────────
@@ -1572,7 +1603,8 @@ function startSerialSniff() {
   const proto = document.getElementById("serial-sniff-proto")?.value || "auto";
   const baud = parseInt(document.getElementById("serial-sniff-baud")?.value) || 0;
   const parity = document.getElementById("serial-sniff-parity")?.value || "auto";
-  const dur = parseFloat(document.getElementById("serial-sniff-dur")?.value) || 30.0;
+  const rawDur = parseFloat(document.getElementById("sniffer-dur")?.value);
+  const dur = rawDur >= 0 ? rawDur : 30; // 0 = ascolto continuo
 
   totalSniffedFrames = 0;
   const badge = document.getElementById("serial-frame-badge");
@@ -1598,7 +1630,6 @@ function startSerialSniff() {
   const durLabel = dur > 0 ? `${dur}s` : "ascolto continuo";
   log(`[SNIFF] Avvio Sniffer Seriale (Zero-TX) su ${port} (proto: ${proto}, baud: ${baud || "auto"}, parità: ${parity}, durata: ${durLabel})...`);
 
-  startScanTimer();
   postAPI("/scan/serial/sniff", {
     port: port,
     baudrate: baud,
@@ -1659,13 +1690,13 @@ function handleSerialFrame(frame) {
   const protoHtml = isBacnet ? `<span class="color-bacnet">MS-TP</span>` : `<span class="color-modbus">MODBUS</span>`;
 
   // Addresses
-  const addrHtml = `<span class="mono">${frame.source_addr} ➔ ${frame.dest_addr}</span>`;
+  const addrHtml = `<span class="mono">${escapeHtml(frame.source_addr ?? "?")} ➔ ${escapeHtml(frame.dest_addr ?? "?")}</span>`;
 
   // Function
-  const funcHtml = `<span class="mono" style="font-weight:600">${frame.function_name || "--"}</span>`;
+  const funcHtml = `<span class="mono" style="font-weight:600">${escapeHtml(frame.function_name || "--")}</span>`;
 
   // Summary and raw hex
-  const summaryHtml = `<div>${frame.summary || ""}</div><div class="text-dim mono" style="font-size:8.5px;letter-spacing:0.3px">${frame.raw_hex || ""}</div>`;
+  const summaryHtml = `<div>${escapeHtml(frame.summary)}</div><div class="text-dim mono" style="font-size:8.5px;letter-spacing:0.3px">${escapeHtml(frame.raw_hex)}</div>`;
 
   // CRC status
   const crcHtml = frame.crc_ok
@@ -1730,7 +1761,7 @@ function handleBusHealth(health) {
     if (health.active_nodes.length === 0) {
       nodesElem.innerHTML = `<span class="mono text-dim" style="font-size:9.5px">In attesa traffico...</span>`;
     } else {
-      nodesElem.innerHTML = health.active_nodes.map(n => `<span class="bham-node-chip">${n}</span>`).join("");
+      nodesElem.innerHTML = health.active_nodes.map(n => `<span class="bham-node-chip">${escapeHtml(n)}</span>`).join("");
     }
   }
 
@@ -2013,18 +2044,18 @@ function renderCustomProfilesList() {
           <span>⭐ ${escapeHtml(p.label)}</span>
         </div>
         <div class="bham-custom-profile-desc">${escapeHtml(p.desc)}</div>
-        <div class="bham-custom-profile-tags">${p.baud} 8${p.parity}${p.stop} • ID ${escapeHtml(p.idRange)} • :${escapeHtml(p.tcpPort)}</div>
+        <div class="bham-custom-profile-tags">${escapeHtml(`${p.baud} 8${p.parity}${p.stop}`)} • ID ${escapeHtml(p.idRange)} • :${escapeHtml(p.tcpPort)}</div>
         <div class="bham-custom-profile-actions">
-          <button type="button" class="bham-btn-chip active" style="font-size:10px;padding:2px 6px" onclick="applyQuickProfile('${k}')">Applica</button>
-          <button type="button" class="bham-btn-chip" style="font-size:10px;padding:2px 6px" onclick="exportSingleCustomProfile('${k}')" title="Esporta solo questo profilo">Esporta</button>
-          <button type="button" class="bham-btn-chip" style="font-size:10px;padding:2px 6px;color:#f87171" onclick="deleteCustomProfile('${k}')" title="Elimina profilo">✕</button>
+          <button type="button" class="bham-btn-chip active" style="font-size:10px;padding:2px 6px" onclick="applyQuickProfile(${jsArg(k)})">Applica</button>
+          <button type="button" class="bham-btn-chip" style="font-size:10px;padding:2px 6px" onclick="exportSingleCustomProfile(${jsArg(k)})" title="Esporta solo questo profilo">Esporta</button>
+          <button type="button" class="bham-btn-chip" style="font-size:10px;padding:2px 6px;color:#f87171" onclick="deleteCustomScanProfile(${jsArg(k)})" title="Elimina profilo">✕</button>
         </div>
       </div>
     `;
   }).join("");
 }
 
-function deleteCustomProfile(key) {
+function deleteCustomScanProfile(key) {
   const all = getCustomScanProfiles();
   if (!all[key]) return;
   const name = all[key].label;
@@ -2200,6 +2231,8 @@ function setSnifferPreset(proto, baud, parity, dur) {
   if (pr) pr.value = parity;
   const d = document.getElementById("serial-sniff-dur");
   if (d) d.value = String(dur);
+  const side = document.getElementById("sniffer-dur");
+  if (side) side.value = String(dur);
   updateChipActive("chips-sniffer", `${proto}_${baud}`);
   showToast(`Preset Sniffer: ${proto} ${baud || 'Auto'} ${parity}`, "info");
 }
@@ -2271,7 +2304,7 @@ async function runHardwareSelfTest() {
     resultsDiv.innerHTML = html;
     log(`[SELFTEST] Esito generale: ${res.overall.toUpperCase()} (Seriale: ${res.serial.status}, Rete: ${res.network.status}, Permessi: ${res.privileges.status})`);
   } catch (err) {
-    resultsDiv.innerHTML = `<span style="color:#ef4444;font-size:11px">Errore esecuzione Self-Test: ${err.message}</span>`;
+    resultsDiv.innerHTML = `<span style="color:#ef4444;font-size:11px">Errore esecuzione Self-Test: ${escapeHtml(err.message)}</span>`;
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -2452,15 +2485,22 @@ async function clearState() {
 }
 
 async function runFC43() {
-  const port = document.getElementById("fc43-port")?.value.trim() || "/dev/ttyUSB0";
-  const slave_id = parseInt(document.getElementById("fc43-id")?.value) || 1;
+  const port = document.getElementById("fc43-port")?.value.trim() || store.config?.serial_port || "";
+  const slave_id = readIntField("fc43-unit-id", "Slave ID", 1, 247);
+  if (slave_id === null) return;
+  if (!port) { showToast("Configurare prima la porta seriale.", "warning"); return; }
   setRackLed("fc43", "scanning");
   log(`[MODBUS] [FC43] Lettura Device ID MEI per Slave ${slave_id} su ${port}...`);
   const r = await postAPI("/diag/modbus/fc43", {
-    port, slave_id, baudrate: 9600, parity: "N", stopbits: 1,
+    port, slave_id,
+    baudrate: store.config?.serial_baudrate || 9600,
+    parity: store.config?.serial_parity || "N",
+    stopbits: 1,
   });
-  setRackLed("fc43", r ? "ok" : "idle");
-  if (r) {
+  setRackLed("fc43", r?.supported ? "ok" : "idle");
+  if (r?.error) {
+    log(`[WARN] [FC43] Slave ${slave_id}: ${r.error}`);
+  } else if (r) {
     log(`[OK] [FC43] Risultato: ${JSON.stringify(r)}`);
   }
 }
@@ -2470,11 +2510,14 @@ async function runFC43() {
 // ── Modbus Slave Inspector Modal & Smart Scan ─────────────────────────────────
 
 let currentInspectedSlaveId = null;
+let currentInspectedKey = null; // chiave completa: lo stesso ID può stare su più linee
 
-async function inspectModbusSlave(slaveId) {
-  const d = store.modbus.find(x => x.slave_id === slaveId);
+async function inspectModbusSlave(ref) {
+  const d = findDevice("modbus", ref);
   if (!d) return;
 
+  const slaveId = d.slave_id;
+  currentInspectedKey = modbusKey(d);
   currentInspectedSlaveId = slaveId;
   const modal = document.getElementById("slave-modal");
   const title = document.getElementById("slave-modal-title");
@@ -2486,10 +2529,10 @@ async function inspectModbusSlave(slaveId) {
 
   if (metaGrid) {
     metaGrid.innerHTML = `
-      <div><strong>Endpoint:</strong> <span class="mono">${d.ip || d.serial_params?.port || "—"}</span></div>
+      <div><strong>Endpoint:</strong> <span class="mono">${escapeHtml(d.ip ? `${d.ip}:${d.tcp_port || 502}` : (d.serial_params?.port || "—"))}</span></div>
       <div><strong>Tempo Risposta:</strong> <span class="cell-mono cell-latency">${d.response_time_ms ? d.response_time_ms.toFixed(1) + ' ms' : '—'}</span></div>
-      <div><strong>Costruttore:</strong> ${d.vendor_name || 'Non specificato'}</div>
-      <div><strong>Modello:</strong> ${d.model_name || 'Non specificato'}</div>
+      <div><strong>Costruttore:</strong> ${escapeHtml(d.vendor_name || 'Non specificato')}</div>
+      <div><strong>Modello:</strong> ${escapeHtml(d.model_name || d.product_name || 'Non specificato')}</div>
       <div><strong>Rilevato il:</strong> <span class="mono text-dim">${d.discovered_at ? new Date(d.discovered_at).toLocaleString() : '—'}</span></div>
       <div><strong>Stato:</strong> <span class="bham-status-badge bham-status-online"><span class="bham-status-dot"></span>Online</span></div>
     `;
@@ -2498,7 +2541,8 @@ async function inspectModbusSlave(slaveId) {
   // Se abbiamo registri già scoperti in memoria, mostriamoli
   if (smartTbody) {
     if (d.registers && Object.keys(d.registers).length) {
-      renderSmartRegisters(Object.values(d.registers));
+      renderSmartRegisters(Object.entries(d.registers).map(([k, r]) =>
+        r && typeof r === "object" ? r : { address: k.replace(/^\D+/, ""), raw_dec: r }));
     } else {
       smartTbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:12px">Premi "⚡ Avvia Auto-Scan" per scoprire automaticamente i registri attivi su questo slave.</td></tr>`;
     }
@@ -2510,7 +2554,7 @@ async function inspectModbusSlave(slaveId) {
   if (tbody) {
     tbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:8px">Caricamento registri...</td></tr>`;
     try {
-      const res = await fetch(`${API}/maps/${slaveId}`);
+      const res = await fetch(`${API}/maps/${slaveId}?device_key=${encodeURIComponent(currentInspectedKey || "")}`);
       if (res.ok) {
         const mapData = await res.json();
         const points = mapData.points || [];
@@ -2518,12 +2562,12 @@ async function inspectModbusSlave(slaveId) {
           tbody.innerHTML = points.map(p => `
             <tr>
               <td class="cell-mono color-modbus" style="font-weight:700">${p.register}</td>
-              <td><span class="mono" style="color:var(--bham-text-muted)">${p.register_type.toUpperCase()}</span></td>
-              <td class="cell-text-main">${p.label} <span class="text-dim">${p.description ? '– ' + p.description : ''}</span></td>
-              <td class="cell-mono cell-text-main">${p.unit || '—'}</td>
+              <td><span class="mono" style="color:var(--bham-text-muted)">${escapeHtml(p.register_type.toUpperCase())}</span></td>
+              <td class="cell-text-main">${escapeHtml(p.label)} <span class="text-dim">${p.description ? '– ' + escapeHtml(p.description) : ''}</span></td>
+              <td class="cell-mono cell-text-main">${escapeHtml(p.unit || '—')}</td>
               <td class="cell-mono text-dim">${p.scale || 1.0}</td>
               <td style="text-align:right">
-                <button type="button" onclick="WatchListManager.addModbusPoint(${slaveId}, ${p.register}, '${p.register_type}', null, '${escapeHtml(p.label).replace(/'/g, "\\'")}', '${escapeHtml(p.unit || '').replace(/'/g, "\\'")}', ${p.scale || 1.0})" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Aggiungi alla Watch List">📈 Segui</button>
+                <button type="button" onclick="WatchListManager.addModbusPoint(${jsArg(currentInspectedKey)}, ${p.register}, ${jsArg(p.register_type)}, null, ${jsArg(p.label)}, ${jsArg(p.unit)}, ${p.scale || 1.0}, ${jsArg(p.data_type)})" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Aggiungi alla Watch List">📈 Segui</button>
               </td>
             </tr>
           `).join("");
@@ -2534,7 +2578,7 @@ async function inspectModbusSlave(slaveId) {
         tbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:8px">Nessuna mappa BACS Help registrata per lo Slave #${slaveId}.</td></tr>`;
       }
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:8px">Errore consultazione mappa: ${e.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:8px">Errore consultazione mappa: ${escapeHtml(e.message)}</td></tr>`;
     }
   }
 
@@ -2589,19 +2633,20 @@ async function runSmartRegisterScan() {
 
   log(`[MODBUS] Avvio Auto-Scan registri su Slave #${currentInspectedSlaveId}...`);
   try {
-    const res = await postAPI("/modbus/smart-scan", { slave_id: currentInspectedSlaveId });
+    const dev = findDevice("modbus", currentInspectedKey);
+    const res = await postAPI("/modbus/smart-scan", dev ? modbusTarget(dev) : { slave_id: currentInspectedSlaveId });
     if (res && res.registers && res.registers.length) {
       renderSmartRegisters(res.registers);
       log(`[OK] [DONE] Auto-Scan: trovati ${res.found_count} registri attivi su Slave #${currentInspectedSlaveId} in ${res.elapsed_ms}ms.`);
     } else {
       if (smartTbody) {
-        smartTbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:12px">Nessun registro attivo riscontrato o errore: ${res?.error || 'Nessuna risposta'}</td></tr>`;
+        smartTbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:12px">Nessun registro attivo riscontrato o errore: ${escapeHtml(res?.error || 'Nessuna risposta')}</td></tr>`;
       }
       log(`[WARN] Auto-Scan completato: nessun registro rilevato per Slave #${currentInspectedSlaveId}.`);
     }
   } catch (err) {
     if (smartTbody) {
-      smartTbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:12px">Errore durante la scansione: ${err.message}</td></tr>`;
+      smartTbody.innerHTML = `<tr><td colspan="6" class="text-dim" style="text-align:center;padding:12px">Errore durante la scansione: ${escapeHtml(err.message)}</td></tr>`;
     }
   } finally {
     if (btn) {
@@ -2620,18 +2665,19 @@ function renderSmartRegisters(regList) {
       ? `<span class="cell-mono cell-latency" style="font-weight:600">${r.float32}</span>`
       : `<span class="text-dim">—</span>`;
 
-    const valToWatch = r.float32 !== null && r.float32 !== undefined ? r.float32 : (r.int16 ?? r.raw_dec);
+    const isFloat = r.float32 !== null && r.float32 !== undefined;
+    const valToWatch = Number(isFloat ? r.float32 : (r.int16 ?? r.raw_dec));
 
     return `
       <tr>
-        <td class="cell-mono color-modbus" style="font-weight:700">${r.address}</td>
-        <td><span class="mono text-dim">${(r.type || 'HOLDING').toUpperCase()}</span></td>
-        <td class="cell-mono cell-text-main">${r.raw_dec}</td>
-        <td class="cell-mono text-dim">${r.raw_hex}</td>
-        <td class="cell-mono cell-text-muted">${r.int16}</td>
+        <td class="cell-mono color-modbus" style="font-weight:700">${escapeHtml(r.address)}</td>
+        <td><span class="mono text-dim">${escapeHtml((r.type || 'HOLDING').toUpperCase())}</span></td>
+        <td class="cell-mono cell-text-main">${escapeHtml(r.raw_dec ?? "—")}</td>
+        <td class="cell-mono text-dim">${escapeHtml(r.raw_hex ?? "—")}</td>
+        <td class="cell-mono cell-text-muted">${escapeHtml(r.int16 ?? "—")}</td>
         <td>${f32Html}</td>
         <td style="text-align:right">
-          <button type="button" onclick="WatchListManager.addModbusPoint(${currentInspectedSlaveId}, ${r.address}, '${(r.type || 'holding').toLowerCase()}', ${valToWatch})" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Aggiungi alla Watch List">📈 Segui</button>
+          <button type="button" onclick="WatchListManager.addModbusPoint(${jsArg(currentInspectedKey)}, ${Number(r.address)}, ${jsArg((r.type || 'holding').toLowerCase())}, ${valToWatch}, null, null, 1, '${isFloat ? "float32" : "int16"}')" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600" title="Aggiungi alla Watch List">📈 Segui</button>
         </td>
       </tr>
     `;
@@ -2640,6 +2686,7 @@ function renderSmartRegisters(regList) {
 
 function closeSlaveModal() {
   currentInspectedSlaveId = null;
+  currentInspectedKey = null;
   document.getElementById("slave-modal")?.classList.add("hidden");
   const resCard = document.getElementById("quick-cmd-result");
   if (resCard) resCard.style.display = "none";
@@ -2668,17 +2715,21 @@ function handleQuickFCOptionChange() {
 
 function parseModbusValuesInput(rawStr, dataType, fc) {
   if (!rawStr) return [];
-  const parts = rawStr.split(/[\s,;]+/).filter(x => x !== "");
-  if (fc === 5 || fc === 15 || dataType === "bool") {
-    return parts.map(p => {
-      const low = p.toLowerCase();
-      return low === "1" || low === "true" || low === "on" || low === "active";
-    });
-  }
-  if (dataType === "float32" || dataType === "float32_swapped") {
-    return parts.map(p => parseFloat(p) || 0.0);
-  }
-  return parts.map(p => parseInt(p, 10) || 0);
+  const isBool = fc === 5 || fc === 15 || dataType === "bool";
+  const isFloat = !isBool && String(dataType).startsWith("float");
+  // Tra i decimali la virgola è quella italiana: più valori si separano con spazio o «;».
+  const parts = rawStr.split(isFloat ? /[\s;]+/ : /[\s,;]+/).filter(x => x !== "");
+  const values = parts.map(p => {
+    const low = p.toLowerCase();
+    if (isBool) {
+      if (["1", "true", "on", "active"].includes(low)) return true;
+      return ["0", "false", "off", "inactive"].includes(low) ? false : null;
+    }
+    if (isFloat) return /^[-+]?(\d+([.,]\d*)?|[.,]\d+)(e[-+]?\d+)?$/.test(low) ? Number(low.replace(",", ".")) : null;
+    return /^([-+]?\d+|0x[0-9a-f]+)$/.test(low) ? Number(low) : null;
+  });
+  // Un valore illeggibile annulla il comando: scrivere 0 al suo posto è una manovra.
+  return values.includes(null) ? [] : values;
 }
 
 function renderModbusResultGrid(res, targetGridEl) {
@@ -2696,6 +2747,9 @@ function renderModbusResultGrid(res, targetGridEl) {
       <div class="bham-result-item" style="grid-column:1/-1">
         <span class="bham-result-item-lbl">SCRITTURA COMPLETATA CON SUCCESSO</span>
         <span class="bham-result-item-val mono" style="color:var(--bham-modbus)">Valori scritti: ${escapeHtml(JSON.stringify(written))}</span>
+        <span class="mono" style="font-size:10.5px">${res.verified_values
+          ? `Riletti dal dispositivo: ${escapeHtml(JSON.stringify(res.verified_values))}`
+          : "Rilettura non disponibile: verificare sul posto."}</span>
       </div>
     `;
     return;
@@ -2742,15 +2796,13 @@ function renderModbusResultGrid(res, targetGridEl) {
 
 async function executeSlaveQuickCommand() {
   if (currentInspectedSlaveId == null) return;
-  const d = store.modbus.find(x => x.slave_id === currentInspectedSlaveId);
-  const proto = (d && d.protocol === "modbus_tcp") ? "tcp" : "rtu";
-  const port = store.config?.serial_port || "/dev/ttyUSB0";
-  const ip = d?.ip;
-  const baudrate = store.config?.serial_baudrate || 9600;
-  const parity = store.config?.serial_parity || "N";
+  const d = findDevice("modbus", currentInspectedKey);
+  if (!d) { showToast("Il dispositivo non è più nell'elenco: ripetere la scansione.", "warning"); return; }
+  const target = modbusTarget(d);
 
   const fc = parseInt(document.getElementById("quick-fc-select")?.value || "3");
-  const addr = parseInt(document.getElementById("quick-addr-input")?.value || "0") || 0;
+  const addr = readIntField("quick-addr-input", "Indirizzo", 0, 65535);
+  if (addr === null) return;
   const count = parseInt(document.getElementById("quick-count-input")?.value || "1") || 1;
   const rawVal = document.getElementById("quick-val-input")?.value || "";
   const dataType = document.getElementById("quick-type-select")?.value || "uint16";
@@ -2767,12 +2819,7 @@ async function executeSlaveQuickCommand() {
   try {
     if ([1, 2, 3, 4].includes(fc)) {
       const res = await postAPI("/tools/modbus/read", {
-        protocol: proto,
-        port: port,
-        baudrate: baudrate,
-        parity: parity,
-        ip: ip,
-        slave_id: currentInspectedSlaveId,
+        ...target,
         function_code: fc,
         address: addr,
         count: count
@@ -2792,12 +2839,7 @@ async function executeSlaveQuickCommand() {
         return;
       }
       const res = await postAPI("/tools/modbus/write", {
-        protocol: proto,
-        port: port,
-        baudrate: baudrate,
-        parity: parity,
-        ip: ip,
-        slave_id: currentInspectedSlaveId,
+        ...target,
         function_code: fc,
         address: addr,
         values: vals,
@@ -2840,11 +2882,11 @@ async function inspectBACnetDevice(deviceId) {
 
   if (metaGrid) {
     metaGrid.innerHTML = `
-      <div><strong>Indirizzo IP/Porta:</strong> <span class="mono">${d.address}</span></div>
-      <div><strong>Vendor:</strong> ${d.vendor_name || 'Non specificato'} (ID: ${d.vendor_id ?? '—'})</div>
-      <div><strong>Modello:</strong> ${d.model_name || 'Non specificato'}</div>
-      <div><strong>Firmware:</strong> <span class="mono text-dim">${d.firmware_revision || '—'}</span></div>
-      <div><strong>Software Ver:</strong> <span class="mono text-dim">${d.application_software_version || '—'}</span></div>
+      <div><strong>Indirizzo IP/Porta:</strong> <span class="mono">${escapeHtml(d.address)}</span></div>
+      <div><strong>Vendor:</strong> ${escapeHtml(d.vendor_name || 'Non specificato')} (ID: ${escapeHtml(d.vendor_id ?? '—')})</div>
+      <div><strong>Modello:</strong> ${escapeHtml(d.model_name || 'Non specificato')}</div>
+      <div><strong>Firmware:</strong> <span class="mono text-dim">${escapeHtml(d.firmware_revision || '—')}</span></div>
+      <div><strong>Software Ver:</strong> <span class="mono text-dim">${escapeHtml(d.application_software_version || '—')}</span></div>
       <div><strong>Stato:</strong> <span class="bham-status-badge bham-status-online"><span class="bham-status-dot"></span>Online</span></div>
     `;
   }
@@ -2885,14 +2927,17 @@ async function refreshBACnetObjects() {
       countBadge.textContent = `${currentBACnetObjects.length} oggetti`;
     }
 
-    if (currentBACnetObjects.length) {
+    if (res?.error) {
+      showToast(`Elenco oggetti incompleto: ${res.error}`, "warning");
+      log(`[WARN] BACnet Explorer Device #${currentBACnetDeviceId}: ${res.error}`);
+    } else if (currentBACnetObjects.length) {
       log(`[OK] [DONE] BACnet Explorer: trovati ${currentBACnetObjects.length} oggetti su Device #${currentBACnetDeviceId}.`);
     } else {
       log(`[WARN] Nessun oggetto restituito da Device #${currentBACnetDeviceId}.`);
     }
   } catch (err) {
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="5" class="text-dim" style="text-align:center;padding:14px">Errore consultazione oggetti: ${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="text-dim" style="text-align:center;padding:14px">Errore consultazione oggetti: ${escapeHtml(err.message)}</td></tr>`;
     }
   } finally {
     if (btn) {
@@ -2922,7 +2967,7 @@ function renderBACnetObjectsTable(objList) {
 
     const idStr = escapeHtml(obj.identifier || "");
     const typeStr = escapeHtml(obj.type || "");
-    const inst = obj.instance !== undefined ? obj.instance : 0;
+    const inst = Number(obj.instance ?? 0);
     const nameStr = escapeHtml(obj.name || "");
     const valStr = escapeHtml(String(obj.present_value ?? "—"));
     const unitsStr = escapeHtml(obj.units || "—");
@@ -2935,10 +2980,10 @@ function renderBACnetObjectsTable(objList) {
         <td class="cell-mono cell-latency" style="font-weight:600">${valStr}</td>
         <td class="cell-mono cell-text-muted">${unitsStr}</td>
         <td style="text-align:center;white-space:nowrap">
-          <button class="bham-action-btn-sm" style="font-size:10px;padding:2px 7px" onclick="openBACnetOverrideModal('${idStr}', '${typeStr}', ${inst}, '${nameStr}', '${valStr}')" title="Forza o rilascia valore">
+          <button class="bham-action-btn-sm" style="font-size:10px;padding:2px 7px" onclick="openBACnetOverrideModal(${jsArg(obj.identifier)}, ${jsArg(obj.type)}, ${inst}, ${jsArg(obj.name)}, ${jsArg(obj.present_value ?? "—")})" title="Forza o rilascia valore">
             ⚡ Override
           </button>
-          <button class="bham-action-btn-sm" style="font-size:10px;padding:2px 7px;color:var(--bham-bacnet);font-weight:600;margin-left:4px" onclick="WatchListManager.addBACnetPoint(currentBACnetDeviceId, '${typeStr}', ${inst}, '${valStr}', '${nameStr}', '${unitsStr}')" title="Aggiungi alla Watch List">
+          <button class="bham-action-btn-sm" style="font-size:10px;padding:2px 7px;color:var(--bham-bacnet);font-weight:600;margin-left:4px" onclick="WatchListManager.addBACnetPoint(currentBACnetDeviceId, ${jsArg(obj.type)}, ${inst}, ${jsArg(obj.present_value ?? "—")}, ${jsArg(obj.name)}, ${jsArg(obj.units)})" title="Aggiungi alla Watch List">
             📈 Segui
           </button>
         </td>
@@ -3178,10 +3223,11 @@ function handleToolModbusFCOptionChange() {
 async function executeToolModbusCommand() {
   const proto = document.getElementById("tool-modbus-proto")?.value || "rtu";
   const port = document.getElementById("tool-modbus-port")?.value || "/dev/ttyUSB0";
-  const ip = document.getElementById("tool-modbus-ip")?.value || "";
-  const slaveId = parseInt(document.getElementById("tool-modbus-slave")?.value || "1") || 1;
+  const ip = document.getElementById("tool-modbus-ip")?.value.trim() || "";
+  const slaveId = readIntField("tool-modbus-slave", "Slave ID", 0, 255);
   const fc = parseInt(document.getElementById("tool-modbus-fc")?.value || "3");
-  const addr = parseInt(document.getElementById("tool-modbus-addr")?.value || "0") || 0;
+  const addr = readIntField("tool-modbus-addr", "Indirizzo", 0, 65535);
+  if (slaveId === null || addr === null) return;
   const count = parseInt(document.getElementById("tool-modbus-count")?.value || "1") || 1;
   const rawVal = document.getElementById("tool-modbus-val")?.value || "";
   const dataType = document.getElementById("tool-modbus-datatype")?.value || "uint16";
@@ -3247,9 +3293,10 @@ async function executeToolModbusCommand() {
 }
 
 async function executeToolBACnetOverride() {
-  const devId = parseInt(document.getElementById("tool-bacnet-devid")?.value || "1001") || 1001;
+  const devId = readIntField("tool-bacnet-devid", "Device ID", 0, 4194302);
   const objType = document.getElementById("tool-bacnet-objtype")?.value || "analogOutput";
-  const instance = parseInt(document.getElementById("tool-bacnet-instance")?.value || "1") || 0;
+  const instance = readIntField("tool-bacnet-instance", "Istanza", 0, 4194302);
+  if (devId === null || instance === null) return;
   const rawVal = document.getElementById("tool-bacnet-val")?.value || "";
   const priority = parseInt(document.getElementById("tool-bacnet-priority")?.value || "8") || 8;
 
@@ -3285,7 +3332,7 @@ async function executeToolBACnetOverride() {
     });
     if (resElapsed) resElapsed.textContent = `${res?.elapsed_ms ?? 0} ms`;
     if (res && res.status === "ok") {
-      if (resMsg) resMsg.innerHTML = `<span style="color:#10b981;font-weight:600">✅ Override riuscito:</span> Device #${res.device_id} ${res.object_type}:${res.instance} impostato a <strong class="mono">${res.written_value}</strong> a Priorità ${res.priority}.`;
+      if (resMsg) resMsg.innerHTML = `<span style="color:#10b981;font-weight:600">✅ Override riuscito:</span> Device #${res.device_id} ${escapeHtml(res.object_type)}:${escapeHtml(res.instance)} impostato a <strong class="mono">${escapeHtml(res.written_value)}</strong> a Priorità ${res.priority}.`;
       showToast(`Override BACnet riuscito: Dev #${devId} ${objType}:${instance} = ${res.written_value}`, "success");
       log(`[BACNET] [OK] Field Tool: Override su Dev #${devId} ${objType}:${instance} = ${res.written_value} (Prio ${res.priority}) in ${res.elapsed_ms}ms`);
     } else {
@@ -3298,9 +3345,10 @@ async function executeToolBACnetOverride() {
 }
 
 async function executeToolBACnetRelinquish() {
-  const devId = parseInt(document.getElementById("tool-bacnet-devid")?.value || "1001") || 1001;
+  const devId = readIntField("tool-bacnet-devid", "Device ID", 0, 4194302);
   const objType = document.getElementById("tool-bacnet-objtype")?.value || "analogOutput";
-  const instance = parseInt(document.getElementById("tool-bacnet-instance")?.value || "1") || 0;
+  const instance = readIntField("tool-bacnet-instance", "Istanza", 0, 4194302);
+  if (devId === null || instance === null) return;
   const priority = parseInt(document.getElementById("tool-bacnet-priority")?.value || "8") || 8;
 
   const resCard = document.getElementById("tool-bacnet-result");
@@ -3319,7 +3367,7 @@ async function executeToolBACnetRelinquish() {
     });
     if (resElapsed) resElapsed.textContent = `${res?.elapsed_ms ?? 0} ms`;
     if (res && res.status === "ok") {
-      if (resMsg) resMsg.innerHTML = `<span style="color:#10b981;font-weight:600">✅ Rilascio riuscito:</span> Device #${res.device_id} ${res.object_type}:${res.instance} rilasciato a Priorità ${res.priority}.`;
+      if (resMsg) resMsg.innerHTML = `<span style="color:#10b981;font-weight:600">✅ Rilascio riuscito:</span> Device #${res.device_id} ${escapeHtml(res.object_type)}:${escapeHtml(res.instance)} rilasciato a Priorità ${res.priority}.`;
       showToast(`Rilascio BACnet riuscito: Dev #${devId} ${objType}:${instance} [Prio ${res.priority}]`, "success");
       log(`[BACNET] [OK] Field Tool: Relinquish su Dev #${devId} ${objType}:${instance} (Prio ${res.priority}) in ${res.elapsed_ms}ms`);
     } else {
@@ -3369,11 +3417,15 @@ async function executeBusBenchmark() {
     const payload = {
       protocol: proto,
       port: port,
+      baudrate: store.config?.serial_baudrate || 9600,
+      parity: store.config?.serial_parity || "N",
       ip: ip,
       slave_id: slaveId,
       iterations: iterations
     };
     const res = await postAPI("/tools/modbus/benchmark", payload);
+    if (!res || res.status === "error") return; // già segnalato da postAPI
+    const notRun = res.rating === "NOT_EXECUTED";
     const box = document.getElementById("bench-results-box");
     if (box) box.style.display = "block";
 
@@ -3395,16 +3447,16 @@ async function executeBusBenchmark() {
     const failFrames = res.fail_count !== undefined ? res.fail_count : (res.failed_frames ?? 0);
     const totFrames = res.iterations !== undefined ? res.iterations : (res.total_frames ?? 0);
     const ferEl = document.getElementById("bench-fer-val");
-    if (ferEl) ferEl.textContent = `${ferPct.toFixed(1)}% (${failFrames}/${totFrames})`;
+    if (ferEl) ferEl.textContent = notRun ? "—" : `${ferPct.toFixed(1)}% (${failFrames}/${totFrames})`;
 
     const avgEl = document.getElementById("bench-avg-val");
-    if (avgEl) avgEl.textContent = `${(res.avg_latency_ms ?? 0).toFixed(1)} ms`;
+    if (avgEl) avgEl.textContent = notRun ? "—" : `${(res.avg_latency_ms ?? 0).toFixed(1)} ms`;
 
     const minmaxEl = document.getElementById("bench-minmax-val");
-    if (minmaxEl) minmaxEl.textContent = `${(res.min_latency_ms ?? 0).toFixed(1)} / ${(res.max_latency_ms ?? 0).toFixed(1)} ms`;
+    if (minmaxEl) minmaxEl.textContent = notRun ? "—" : `${(res.min_latency_ms ?? 0).toFixed(1)} / ${(res.max_latency_ms ?? 0).toFixed(1)} ms`;
 
     const jitEl = document.getElementById("bench-jitter-val");
-    if (jitEl) jitEl.textContent = `±${(res.jitter_ms ?? 0).toFixed(2)} ms`;
+    if (jitEl) jitEl.textContent = notRun ? "—" : `±${(res.jitter_ms ?? 0).toFixed(2)} ms`;
 
     const diagEl = document.getElementById("bench-diagnosis-text");
     if (diagEl) diagEl.textContent = res.diagnosis || "Test completato.";
@@ -3412,6 +3464,7 @@ async function executeBusBenchmark() {
     // Histogram
     const chart = document.getElementById("bench-latency-chart");
     const latList = res.latencies || res.latencies_ms || [];
+    if (chart) chart.innerHTML = "";
     if (chart && latList.length) {
       const maxLat = Math.max(...latList, 50);
       chart.innerHTML = latList.map((lat, idx) => {
@@ -3424,6 +3477,10 @@ async function executeBusBenchmark() {
       }).join("");
     }
 
+    if (notRun) {
+      showToast(`Stress test non eseguito: ${res.diagnosis || res.error || "linea non disponibile"}`, "warning");
+      return;
+    }
     if (ferPct === 0) {
       if (window.BhamAudio) BhamAudio.playScanComplete();
     } else {
@@ -3479,6 +3536,9 @@ function switchSettingsTab(tabName) {
     refreshMapsStatus();
   } else if (tabName === "diagnostics") {
     loadSystemDiagnosticsUI();
+    loadCompanionsUI();
+  } else if (tabName === "security") {
+    loadIntegrationsUI();
   }
 }
 
@@ -3494,31 +3554,7 @@ async function loadSystemDiagnosticsUI() {
 
     const isWin = data.os === "windows";
     let npcapSection = "";
-    if (isWin) {
-      if (data.has_npcap) {
-        npcapSection = `
-          <div style="padding:8px 10px;background:rgba(46,204,113,0.1);border:1px solid rgba(46,204,113,0.3);border-radius:4px;margin-bottom:8px">
-            <span style="font-weight:600;color:var(--bham-green)">✅ Driver Npcap Installato:</span> wpcap.dll rilevato. Cattura pacchetti L2 / ARP pienamente operativa.
-          </div>
-        `;
-      } else {
-        npcapSection = `
-          <div style="padding:10px 12px;background:rgba(230,126,34,0.12);border:1px solid #e67e22;border-radius:4px;margin-bottom:8px">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <div>
-                <strong style="color:#e67e22">⚠️ Driver Npcap Non Rilevato su Windows</strong>
-                <p style="margin:2px 0 0 0;font-size:11px;color:var(--bham-text-muted)">
-                  Senza Npcap, lo sniffer di rete e la cattura ARP passiva non possono catturare pacchetti raw su Windows.
-                </p>
-              </div>
-              <button id="btn-dl-npcap" type="button" onclick="downloadNpcapCompanionUI()" class="bham-btn-action bham-btn-rtu" style="width:auto;height:28px;padding:0 12px;font-size:11px">
-                📥 Scarica Installer Npcap
-              </button>
-            </div>
-          </div>
-        `;
-      }
-    } else {
+    if (!isWin) {
       const capColor = data.has_packet_capture ? "var(--bham-green)" : "var(--bham-warning)";
       const capLabel = data.has_packet_capture ? "✅ Operativo (CAP_NET_RAW / root)" : "⚠️ Privilegi mancanti (usa sudo setcap)";
       npcapSection = `
@@ -3582,37 +3618,83 @@ async function loadSystemDiagnosticsUI() {
   }
 }
 
-async function downloadNpcapCompanionUI() {
-  const btn = document.getElementById("btn-dl-npcap");
-  const confirmed = confirm("Confermi il download dell'installer ufficiale di Npcap (npcap.com) per questo PC Windows?\\n\\nIl pacchetto verrà scaricato in sicurezza nella cartella data/downloads.");
-  if (!confirmed) return;
-
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "⏳ Download in corso...";
+/** Componenti esterni: stato e pulsanti. Con `updates` cerca anche versioni nuove. */
+async function loadCompanionsUI(updates = false) {
+  const box = document.getElementById("companions-content");
+  if (!box) return;
+  clearTimeout(loadCompanionsUI.timer);
+  const res = await fetch(`${API}/system/companions${updates ? "?updates=true" : ""}`).catch(() => null);
+  if (!res?.ok) {
+    box.textContent = "Stato dei componenti non disponibile.";
+    return;
   }
+  const items = await res.json();
+  box.innerHTML = items.length ? renderCompanions(items) : "Nessun componente da installare su questo sistema.";
+  if (items.some(c => c.job.state === "running")) loadCompanionsUI.timer = setTimeout(loadCompanionsUI, 2000);
+}
 
-  try {
-    const res = await fetch("/api/v1/system/companions/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ companion: "npcap" })
-    });
-    const data = await res.json();
-    if (data.status === "ok") {
-      alert("✅ " + data.message + "\\n\\nFile salvato in: " + data.file_path);
-    } else {
-      alert("⚠️ " + data.message);
-    }
-  } catch (err) {
-    alert("❌ Errore durante il download: " + err.message);
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "📥 Scarica Installer Npcap";
-    }
-    loadSystemDiagnosticsUI();
+function renderCompanions(items) {
+  return items.map(c => {
+    const running = c.job.state === "running";
+    const icon = running ? "⏳" : c.ok ? "✅" : c.ok === null ? "❔" : c.required ? "⚠️" : "➖";
+    const note = c.job.message || (c.update ? `Disponibile la versione ${c.update}.` : c.detail);
+    const button = running || (c.ok !== false && !c.update) ? "" :
+      `<button type="button" onclick="installCompanion(${jsArg(c.id)}, ${jsArg(c.name)}, ${c.interactive})" class="bham-btn-action bham-btn-rtu" style="width:auto;height:28px;padding:0 12px;font-size:11px">${escapeHtml(c.update ? "Aggiorna" : c.action)}</button>`;
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--bham-border)">
+        <div>
+          <strong>${icon} ${escapeHtml(c.name)}</strong> <span class="mono">${escapeHtml(c.version)}</span>
+          <div style="font-size:11px;color:var(--bham-text-muted)">${escapeHtml(c.purpose)}. ${escapeHtml(note)}</div>
+        </div>
+        ${button}
+      </div>`;
+  }).join("");
+}
+
+async function installCompanion(id, name, interactive) {
+  const how = interactive ? "Le finestre dell'installer vanno confermate" : "La richiesta di Windows va confermata";
+  if (!confirm(`Procedere con ${name}? ${how} sul PC che esegue BHAM.`)) return;
+  await postAPI(`/system/companions/${encodeURIComponent(id)}/install`, {});
+  loadCompanionsUI();
+}
+
+async function loadIntegrationsUI() {
+  const res = await fetch(`${API}/system/integrations`).catch(() => null);
+  if (!res?.ok) return;
+  const cfg = await res.json();
+  document.getElementById("integration-enabled").checked = cfg.enabled;
+  document.getElementById("integration-origins").value = cfg.origins.join("\n");
+}
+
+async function saveIntegrations() {
+  const enabled = document.getElementById("integration-enabled").checked;
+  const origins = document.getElementById("integration-origins").value.split(/[\s,]+/).filter(Boolean);
+  if (enabled && origins.includes("*") &&
+      !confirm("Con * qualunque sito aperto nel browser di questo PC potrà leggere i dati e comandare gli impianti. Confermi?")) return;
+  const res = await fetch(`${API}/system/integrations`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled, origins }),
+  }).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  if (!res?.ok) {
+    showToast(typeof data?.detail === "string" ? data.detail : "Impostazione non salvata", "error", 6000);
+    return;
   }
+  showToast(enabled ? `Modalità Integrazione attiva: ${data.origins.join(", ")}` : "Modalità Integrazione disattivata", enabled ? "warning" : "success");
+  loadIntegrationsUI();
+}
+
+/** Interroga separatamente ogni scheda che risponde per l'IP. */
+async function probeCards(ip) {
+  const started = await postAPI("/scan/ip/cards", { ip });
+  if (!started?.session_id) return;
+  showToast(`Interrogo le schede che rispondono per ${ip}…`, "info");
+  await waitForSession(started.session_id, 30000);
+  const session = await fetch(`${API}/sessions/${started.session_id}`).then(r => r.json()).catch(() => null);
+  if (session?.error_message) showToast(session.error_message, "error", 8000);
+  else showToast(`${ip}: ${session?.found_devices ?? 0} schede hanno risposto`, "success");
+  if (!document.getElementById("modal-device-lens")?.classList.contains("hidden")) openDeviceLens(ip);
 }
 
 function saveScanParameters() {
@@ -3849,26 +3931,26 @@ async function refreshSavedSessionsList() {
 
       return `
         <tr>
-          <td class="cell-text-main" style="font-weight:600">${s.name}</td>
-          <td class="mono text-dim">${s.saved_at ? s.saved_at.substring(0, 19).replace('T', ' ') : '—'}</td>
+          <td class="cell-text-main" style="font-weight:600">${escapeHtml(s.name)}</td>
+          <td class="mono text-dim">${s.saved_at ? escapeHtml(s.saved_at.substring(0, 19).replace('T', ' ')) : '—'}</td>
           <td><span class="mono text-dim" style="font-size:11px">${devBadge}</span></td>
           <td style="display:flex;gap:4px">
-            <button onclick="openDiffModalForSession('${s.filename}')" class="bham-action-btn-sm" style="color:#d97706;font-weight:600">⚡ Diff</button>
-            <button onclick="restoreSession('${s.filename}')" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600">Ripristina</button>
-            <a href="${API}/saved-sessions/${s.filename}" target="_blank" class="bham-action-btn-sm">JSON</a>
-            <button onclick="deleteSessionFile('${s.filename}')" class="bham-action-btn-sm bham-action-btn-danger">Elimina</button>
+            <button onclick="openDiffModalForSession(${jsArg(s.filename)})" class="bham-action-btn-sm" style="color:#d97706;font-weight:600">⚡ Diff</button>
+            <button onclick="restoreSession(${jsArg(s.filename)})" class="bham-action-btn-sm" style="color:var(--bham-modbus);font-weight:600">Ripristina</button>
+            <a href="${API}/saved-sessions/${encodeURIComponent(s.filename)}" target="_blank" class="bham-action-btn-sm">JSON</a>
+            <button onclick="deleteSessionFile(${jsArg(s.filename)})" class="bham-action-btn-sm bham-action-btn-danger">Elimina</button>
           </td>
         </tr>
       `;
     }).join("");
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="4" class="text-dim" style="text-align:center;padding:12px">Errore: ${e.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="text-dim" style="text-align:center;padding:12px">Errore: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
 
 async function restoreSession(filename) {
   log(`[NET] Ripristino sessione salvata "${filename}" in corso...`);
-  const res = await postAPI(`/saved-sessions/${filename}/restore`, {});
+  const res = await postAPI(`/saved-sessions/${encodeURIComponent(filename)}/restore`, {});
   if (res?.restored) {
     log(`[OK] [DONE] Sessione "${res.name}" ripristinata con successo nello stato attivo.`);
     closeSettingsModal();
@@ -3878,7 +3960,8 @@ async function restoreSession(filename) {
 async function deleteSessionFile(filename) {
   if (!confirm(`Sei sicuro di voler eliminare la sessione salvata "${filename}"?`)) return;
   try {
-    await fetch(`${API}/saved-sessions/${filename}`, { method: "DELETE" });
+    const res = await fetch(`${API}/saved-sessions/${encodeURIComponent(filename)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     log(`[OK] Sessione "${filename}" eliminata.`);
     refreshSavedSessionsList();
   } catch (e) {
@@ -3894,8 +3977,8 @@ async function refreshMapsStatus() {
     const res = await fetch(`${API}/maps/export`);
     if (res.ok) {
       const maps = await res.json();
-      const count = Object.keys(maps).length;
-      if (badge) badge.textContent = `Mappe caricate per ${count} slave ID.`;
+      const count = maps.devices.length;
+      if (badge) badge.textContent = `Mappe caricate per ${count} dispositivi.`;
     }
   } catch (e) {
     if (badge) badge.textContent = "Stato mappe non disponibile.";
@@ -3913,7 +3996,7 @@ async function importBacsMapsFromInput() {
   try {
     const json = JSON.parse(text);
     const res = await postAPI("/maps/import", json);
-    if (res) {
+    if (res && !res.error) {
       log(`[OK] [DONE] Importati ${res.imported} punti mappa su ${res.total_slaves} slave ID.`);
       textarea.value = "";
       refreshMapsStatus();
@@ -3925,7 +4008,11 @@ async function importBacsMapsFromInput() {
 
 async function clearBacsMaps() {
   if (!confirm("Svuotare tutte le mappe registri BACS Help caricate in memoria?")) return;
-  // Clear maps
+  const res = await fetch(`${API}/maps`, { method: "DELETE" }).catch(() => null);
+  if (!res?.ok) {
+    showToast("Impossibile svuotare le mappe.", "error");
+    return;
+  }
   log("[OK] Mappe BACS Help svuotate.");
   refreshMapsStatus();
 }
@@ -4214,6 +4301,95 @@ window.addEventListener("keydown", (e) => {
 // =============================================================================
 // BHAM – Interactive Network Topology Engine (Milestone 1)
 // =============================================================================
+
+/** Valore da passare a un gestore onclick="f(${jsArg(v)})", senza altre virgolette. */
+function jsArg(v) {
+  return escapeHtml(JSON.stringify(String(v ?? "")));
+}
+
+/** Cella CSV: virgolette raddoppiate e niente formule dai nomi letti sul campo. */
+function csvCell(v) {
+  let text = String(v ?? "");
+  if (/^[=+@\t\r]/.test(text) || (text.startsWith("-") && isNaN(Number(text)))) text = "'" + text;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadBlob(blob, filename) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function downloadCsv(headers, rows, filename) {
+  const text = "\uFEFF" + [headers, ...rows].map(r => r.map(csvCell).join(",")).join("\r\n");
+  downloadBlob(new Blob([text], { type: "text/csv;charset=utf-8;" }), filename);
+}
+
+// Un link normale non può portare il token: da tablet e telefoni i report
+// rispondevano 401. Con un token in memoria il file si scarica via fetch.
+document.addEventListener("click", async (evt) => {
+  const link = evt.target.closest?.(`a[href^="${API}/"]`);
+  if (!link || !getLanToken()) return;
+  evt.preventDefault();
+  try {
+    const res = await fetch(link.getAttribute("href"));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const name = /filename="?([^";]+)/.exec(res.headers.get("Content-Disposition") || "");
+    downloadBlob(await res.blob(), name ? name[1] : link.getAttribute("href").split("/").pop().split("?")[0]);
+  } catch (e) {
+    showToast(`Download non riuscito: ${e.message}`, "error");
+  }
+});
+
+// ── Identità dei dispositivi ──────────────────────────────────────────────────
+
+/** Stessa chiave di AppState.modbus_key: endpoint e slave, mai il solo slave. */
+function modbusKey(d) {
+  let port = d.serial_params ? d.serial_params.port : (d.ip || "tcp");
+  if (d.ip && !d.serial_params && (d.tcp_port ?? 502) !== 502) port = `${port}:${d.tcp_port}`;
+  return `${port}-${d.slave_id}`;
+}
+
+function deviceRef(protocol, d) {
+  if (protocol === "modbus") return modbusKey(d);
+  if (protocol === "bacnet") return String(d.device_id);
+  if (protocol === "knx") return `${d.ip_address}:${d.individual_address}`;
+  return String(d.ip);
+}
+
+/** Dispositivo per chiave; un ID nudo vale come nel backend, per il primo che lo porta. */
+function findDevice(protocol, ref) {
+  const list = store[protocol === "ip" ? "hosts" : protocol] || [];
+  return list.find(d => deviceRef(protocol, d) === String(ref)) ||
+         list.find(d => String(protocol === "modbus" ? d.slave_id : d.individual_address) === String(ref));
+}
+
+/** Parametri di linea del dispositivo stesso, non quelli della configurazione. */
+function modbusTarget(d) {
+  if (d.ip && !d.serial_params) return { protocol: "tcp", ip: d.ip, tcp_port: d.tcp_port || 502, slave_id: d.slave_id };
+  const sp = d.serial_params || {};
+  return {
+    protocol: "rtu",
+    port: sp.port || store.config?.serial_port || "",
+    baudrate: sp.baudrate || store.config?.serial_baudrate || 9600,
+    parity: sp.parity || store.config?.serial_parity || "N",
+    stopbits: sp.stopbits || 1,
+    slave_id: d.slave_id,
+  };
+}
+
+/** Intero da un campo, oppure null con avviso: mai un valore di ripiego su un comando. */
+function readIntField(id, label, min, max) {
+  const raw = document.getElementById(id)?.value.trim() ?? "";
+  const n = /^(\d+|0x[0-9a-f]+)$/i.test(raw) ? Number(raw) : NaN;
+  if (n >= min && n <= max) return n;
+  showToast(`${label}: inserire un numero intero tra ${min} e ${max}.`, "warning");
+  return null;
+}
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -4951,9 +5127,9 @@ function selectTopologyNode(nodeId) {
 
   let actHtml = "";
   if (n.protocol === "modbus_rtu" && n.data && n.data.slave_id) {
-    actHtml += `<button class="bham-btn-action bham-btn-rtu" onclick="inspectModbusSlave(${n.data.slave_id})"><span data-i18n="topo_btn_modbus_details">🔍 Dettagli Slave / Mappa</span></button>`;
+    actHtml += `<button class="bham-btn-action bham-btn-rtu" onclick="inspectModbusSlave(${jsArg(modbusKey(n.data))})"><span data-i18n="topo_btn_modbus_details">🔍 Dettagli Slave / Mappa</span></button>`;
   } else if (n.protocol === "modbus_tcp" && n.data && n.data.slave_id) {
-    actHtml += `<button class="bham-btn-action bham-btn-tcp" onclick="inspectModbusSlave(${n.data.slave_id})"><span data-i18n="topo_btn_modbus_details">🔍 Dettagli Slave / Mappa</span></button>`;
+    actHtml += `<button class="bham-btn-action bham-btn-tcp" onclick="inspectModbusSlave(${jsArg(modbusKey(n.data))})"><span data-i18n="topo_btn_modbus_details">🔍 Dettagli Slave / Mappa</span></button>`;
   } else if ((n.protocol === "bacnet_ip" || n.protocol === "bacnet_mstp") && n.data && n.data.device_id) {
     actHtml += `<button class="bham-btn-action bham-btn-bacnet" onclick="inspectBACnetDevice(${n.data.device_id})"><span data-i18n="topo_btn_bacnet_objects">🔍 Esplora Oggetti</span></button>`;
   } else if (n.id === "node:iface:serial") {
@@ -4961,7 +5137,7 @@ function selectTopologyNode(nodeId) {
   }
 
   if (n.data && n.data.ip) {
-    actHtml += `<button class="bham-btn-action" style="background:#0ea5e9;color:#fff;margin-right:6px;" onclick="openDeviceLens('${escapeHtml(n.data.ip)}')"><span>🔍 Device Lens</span></button>`;
+    actHtml += `<button class="bham-btn-action" style="background:#0ea5e9;color:#fff;margin-right:6px;" onclick="openDeviceLens(${jsArg(n.data.ip)})"><span>🔍 Device Lens</span></button>`;
   }
 
   actHtml += `<button class="bham-btn-secondary" onclick="switchMainView('table')"><span data-i18n="topo_btn_show_table">📋 Mostra in Tabella</span></button>`;
@@ -5171,7 +5347,7 @@ async function openDiffModal() {
       const counts = s.device_counts || {};
       const devBadge = `(MB:${counts.modbus || 0} BN:${counts.bacnet || 0} KNX:${counts.knx || 0} IP:${counts.ip_hosts || 0})`;
       const dt = s.saved_at ? s.saved_at.substring(0, 19).replace('T', ' ') : '';
-      return `<option value="${s.filename}">${s.name} [${dt}] ${devBadge}</option>`;
+      return `<option value="${escapeHtml(s.filename)}">${escapeHtml(s.name)} [${escapeHtml(dt)}] ${devBadge}</option>`;
     }).join("");
 
     targetSelect.innerHTML = `
@@ -5180,7 +5356,7 @@ async function openDiffModal() {
         const counts = s.device_counts || {};
         const devBadge = `(MB:${counts.modbus || 0} BN:${counts.bacnet || 0} KNX:${counts.knx || 0} IP:${counts.ip_hosts || 0})`;
         const dt = s.saved_at ? s.saved_at.substring(0, 19).replace('T', ' ') : '';
-        return `<option value="${s.filename}">${s.name} [${dt}] ${devBadge}</option>`;
+        return `<option value="${escapeHtml(s.filename)}">${escapeHtml(s.name)} [${escapeHtml(dt)}] ${devBadge}</option>`;
       }).join("")}
     `;
 
@@ -5189,7 +5365,7 @@ async function openDiffModal() {
     }
   } catch (err) {
     console.error("Errore caricamento sessioni per diff:", err);
-    baseSelect.innerHTML = `<option value="">Errore caricamento: ${err.message}</option>`;
+    baseSelect.innerHTML = `<option value="">Errore caricamento: ${escapeHtml(err.message)}</option>`;
   }
 }
 
@@ -5458,26 +5634,9 @@ function exportDiffCSV() {
     } else {
       details = "Invariato";
     }
-    return [
-      `"${it.protocol}"`,
-      `"${it.identifier}"`,
-      `"${it.label.replace(/"/g, '""')}"`,
-      `"${it.status}"`,
-      `"${details.replace(/"/g, '""')}"`,
-    ].join(",");
+    return [it.protocol, it.identifier, it.label, it.status, details];
   });
-
-  const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\r\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  const ts = new Date().toISOString().replace(/[:.]/g, "-").substring(0, 19);
-  a.href = url;
-  a.download = `bham_session_diff_${ts}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadCsv(headers, rows, `bham_session_diff_${new Date().toISOString().replace(/[:.]/g, "-").substring(0, 19)}.csv`);
 }
 
 function exportDiffJSON() {
@@ -5547,7 +5706,7 @@ async function fetchBBMDTables() {
   if (btn) btn.disabled = true;
   if (statusMsg) {
     statusMsg.style.display = "block";
-    statusMsg.innerHTML = `<span style="color:var(--text-muted)">Interrogazione tabelle BBMD in corso (${ip}:${port})...</span>`;
+    statusMsg.innerHTML = `<span style="color:var(--text-muted)">Interrogazione tabelle BBMD in corso (${escapeHtml(ip)}:${port})...</span>`;
   }
 
   try {
@@ -5557,7 +5716,7 @@ async function fetchBBMDTables() {
   } catch (err) {
     console.error("Errore lettura tabelle BBMD:", err);
     if (statusMsg) {
-      statusMsg.innerHTML = `<span style="color:var(--accent-danger)">Errore di comunicazione: ${err.message || err}</span>`;
+      statusMsg.innerHTML = `<span style="color:var(--accent-danger)">Errore di comunicazione: ${escapeHtml(err.message || err)}</span>`;
     }
   } finally {
     if (btn) btn.disabled = false;
@@ -5579,13 +5738,13 @@ function renderBBMDTables(data) {
 
   if (statusMsg) {
     if (data.error) {
-      statusMsg.innerHTML = `<span style="color:var(--accent-warning)">Avviso BBMD: ${data.error}</span>`;
+      statusMsg.innerHTML = `<span style="color:var(--accent-warning)">Avviso BBMD: ${escapeHtml(data.error)}</span>`;
       statusMsg.style.display = "block";
     } else if (bdtList.length === 0 && fdtList.length === 0) {
-      statusMsg.innerHTML = `<span style="color:var(--text-muted)">Nessuna voce presente o risposta BVLL vuota dal nodo ${data.bbmd_ip}.</span>`;
+      statusMsg.innerHTML = `<span style="color:var(--text-muted)">Nessuna voce presente o risposta BVLL vuota dal nodo ${escapeHtml(data.bbmd_ip)}.</span>`;
       statusMsg.style.display = "block";
     } else {
-      statusMsg.innerHTML = `<span style="color:var(--accent-success)">Tabelle lette con successo da ${data.bbmd_ip}:${data.bbmd_port}</span>`;
+      statusMsg.innerHTML = `<span style="color:var(--accent-success)">Tabelle lette con successo da ${escapeHtml(data.bbmd_ip)}:${escapeHtml(data.bbmd_port)}</span>`;
       statusMsg.style.display = "block";
     }
   }
@@ -5596,9 +5755,9 @@ function renderBBMDTables(data) {
     } else {
       bdtTbody.innerHTML = bdtList.map(entry => `
         <tr>
-          <td class="cell-mono cell-text-main" style="font-weight:600">${entry.ip}</td>
-          <td class="cell-mono cell-text-dim">${entry.port}</td>
-          <td class="cell-mono cell-text-muted">${entry.broadcast_mask}</td>
+          <td class="cell-mono cell-text-main" style="font-weight:600">${escapeHtml(entry.ip)}</td>
+          <td class="cell-mono cell-text-dim">${escapeHtml(entry.port)}</td>
+          <td class="cell-mono cell-text-muted">${escapeHtml(entry.broadcast_mask)}</td>
           <td style="text-align:center"><span class="bham-badge-proto proto-bacnet">Peer BDT</span></td>
         </tr>
       `).join("");
@@ -5611,10 +5770,10 @@ function renderBBMDTables(data) {
     } else {
       fdtTbody.innerHTML = fdtList.map(entry => `
         <tr>
-          <td class="cell-mono color-bacnet" style="font-weight:600">${entry.ip}</td>
-          <td class="cell-mono cell-text-dim">${entry.port}</td>
-          <td class="cell-mono cell-text-muted">${entry.ttl}s</td>
-          <td class="cell-mono cell-text-main" style="font-weight:600; color:var(--accent-success)">${entry.remaining_time}s</td>
+          <td class="cell-mono color-bacnet" style="font-weight:600">${escapeHtml(entry.ip)}</td>
+          <td class="cell-mono cell-text-dim">${escapeHtml(entry.port)}</td>
+          <td class="cell-mono cell-text-muted">${escapeHtml(entry.ttl)}s</td>
+          <td class="cell-mono cell-text-main" style="font-weight:600; color:var(--accent-success)">${escapeHtml(entry.remaining_time)}s</td>
         </tr>
       `).join("");
     }
@@ -5839,7 +5998,7 @@ async function refreshAuditJournal() {
       if (integ.valid) {
         badgeEl.innerHTML = `<span style="color:#10b981">${t("audit_integrity_valid")}</span> <span class="mono text-dim" style="font-size:10.5px">(${integ.total_entries} manovre firmate, hash: ${escapeHtml((integ.last_hash || '').slice(0, 10))}...)</span>`;
       } else {
-        badgeEl.innerHTML = `<span style="color:#ef4444">${t("audit_integrity_invalid")}</span> <span class="mono" style="font-size:10.5px">(${integ.errors.join(', ')})</span>`;
+        badgeEl.innerHTML = `<span style="color:#ef4444">${t("audit_integrity_invalid")}</span> <span class="mono" style="font-size:10.5px">(${escapeHtml(integ.errors.join(', '))})</span>`;
       }
     }
 
@@ -5950,7 +6109,7 @@ function renderProfilesGrid() {
   container.innerHTML = filtered.map(p => {
     const catLabel = p.category === "multimeter" ? "Multimetro" : (p.category === "energy_heat" ? "Contabilizzatore" : (p.category === "actuator_hvac" ? "Attuatore & HVAC" : "Personalizzato"));
     const deleteBtn = !p.is_builtin
-      ? `<button onclick="deleteCustomProfile('${escapeHtml(p.id)}')" class="bham-btn-secondary" style="height:26px;font-size:10.5px;color:#ef4444" title="Elimina profilo">🗑️</button>`
+      ? `<button onclick="deleteCustomProfile(${jsArg(p.id)})" class="bham-btn-secondary" style="height:26px;font-size:10.5px;color:#ef4444" title="Elimina profilo">🗑️</button>`
       : "";
 
     return `
@@ -5971,10 +6130,10 @@ function renderProfilesGrid() {
 
         <div style="display:flex;gap:6px;margin-top:12px;justify-content:flex-end">
           ${deleteBtn}
-          <button onclick="inspectProfile('${escapeHtml(p.id)}')" class="bham-btn-secondary" style="height:26px;font-size:11px">
+          <button onclick="inspectProfile(${jsArg(p.id)})" class="bham-btn-secondary" style="height:26px;font-size:11px">
             👁️ Ispeziona
           </button>
-          <button onclick="promptApplyProfile('${escapeHtml(p.id)}')" class="bham-btn-action bham-btn-rtu" style="height:26px;font-size:11px;padding:0 10px">
+          <button onclick="promptApplyProfile(${jsArg(p.id)})" class="bham-btn-action bham-btn-rtu" style="height:26px;font-size:11px;padding:0 10px">
             ⚡ Applica
           </button>
         </div>
@@ -5997,12 +6156,12 @@ async function inspectProfile(profileId) {
     if (tbody) {
       tbody.innerHTML = (p.points || []).map(pt => `
         <tr>
-          <td class="cell-mono color-modbus" style="font-weight:700">${pt.address}</td>
+          <td class="cell-mono color-modbus" style="font-weight:700">${escapeHtml(pt.address)}</td>
           <td><strong style="color:var(--bham-text-main)">${escapeHtml(pt.name)}</strong></td>
           <td class="mono text-dim">${escapeHtml(pt.type || 'holding')}</td>
           <td class="mono text-dim">${escapeHtml(pt.format || 'uint16')}</td>
           <td class="mono" style="font-weight:600">${escapeHtml(pt.unit || '—')}</td>
-          <td class="mono text-dim">${pt.scale}</td>
+          <td class="mono text-dim">${escapeHtml(pt.scale)}</td>
           <td><span class="badge-tag">${escapeHtml((pt.access || 'ro').toUpperCase())}</span></td>
           <td style="color:var(--bham-text-muted)">${escapeHtml(pt.description || '')}</td>
         </tr>
@@ -6037,12 +6196,12 @@ function promptApplyProfile(profileId) {
   if (select) {
     select.innerHTML = "";
     // If active modbus devices in state
-    const devs = Object.values(window.bhamState?.modbus_devices || {});
+    const devs = store.modbus;
     if (devs.length > 0) {
       devs.forEach(d => {
         const opt = document.createElement("option");
-        opt.value = d.slave_id;
-        opt.textContent = `Slave #${d.slave_id} (${d.protocol || 'RTU'}) - ${d.product_name || 'Dispositivo rilevato'}`;
+        opt.value = modbusKey(d);
+        opt.textContent = `Slave #${d.slave_id} su ${d.ip || d.serial_params?.port || "bus"} - ${d.product_name || d.vendor_name || 'Dispositivo rilevato'}`;
         select.appendChild(opt);
       });
     } else {
@@ -6064,19 +6223,15 @@ function closeApplyProfileModal() {
 
 async function executeApplyProfile() {
   if (!currentInspectedProfile) return;
-  const sid = parseInt(document.getElementById("apply-slave-select")?.value || "1", 10);
+  const ref = document.getElementById("apply-slave-select")?.value || "1";
+  const dev = findDevice("modbus", ref);
+  const sid = dev ? dev.slave_id : parseInt(ref, 10);
 
   try {
-    const res = await fetch("/api/v1/profiles/apply", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slave_id: sid, profile_id: currentInspectedProfile.id }),
+    const data = await postAPI("/profiles/apply", {
+      slave_id: sid, device_key: dev ? modbusKey(dev) : null, profile_id: currentInspectedProfile.id,
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || "Errore applicazione profilo");
-    }
-    const data = await res.json();
+    if (!data || data.error) return; // già segnalato da postAPI
     closeApplyProfileModal();
     closeProfileInspectModal();
     showToast(t("toast_profile_applied", { name: data.profile_name, sid: sid, n: data.mapped_points_count }), "success");
@@ -6219,6 +6374,28 @@ async function executeSaveCustomProfile() {
 }
 
 // ── 1-Click Device Lens ───────────────────────────────────────────────────────
+/** Confronto fra le schede che rispondono per lo stesso IP; vuoto se è una sola. */
+function renderMacClaims(claims) {
+  if (!claims || claims.length < 2) return "";
+  const when = t => new Date(t).toLocaleString();
+  const row = (label, value) => `<tr><td class="cell-text-dim">${label}</td>${claims.map(c =>
+    `<td class="mono">${escapeHtml(value(c) || "non rilevato")}</td>`).join("")}</tr>`;
+  return `
+    <div style="border:1px solid #ef4444;border-radius:6px;padding:12px;margin-bottom:12px">
+      <div style="font-weight:700;font-size:12.5px;color:#ef4444;margin-bottom:6px">⚠ ${claims.length} MAC diversi rispondono per questo IP</div>
+      <table style="width:100%;font-size:11.5px">
+        ${row("MAC", c => c.mac)}
+        ${row("Produttore", c => c.vendor)}
+        ${row("Nome", c => c.hostname)}
+        ${row("Porte", c => (c.open_ports || []).join(", "))}
+        ${row("Prima volta", c => when(c.first_seen))}
+        ${row("Ultima volta", c => when(c.last_seen))}
+        ${row("Avvistamenti", c => String(c.sightings))}
+      </table>
+    </div>
+  `;
+}
+
 function openDeviceLens(ip) {
   const host = store.hosts.find(h => h.ip === ip) || { ip };
   const modal = document.getElementById("modal-device-lens");
@@ -6257,7 +6434,7 @@ function openDeviceLens(ip) {
   if (host.services && Object.keys(host.services).length > 0) {
     servicesList = Object.entries(host.services).map(([port, name]) => `
       <div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border-color);font-size:11.5px">
-        <span class="mono">TCP/${port}</span>
+        <span class="mono">TCP/${escapeHtml(port)}</span>
         <span style="font-weight:600">${escapeHtml(name)}</span>
         <span class="bham-service-tag tag-web">ATTIVO</span>
       </div>
@@ -6267,6 +6444,8 @@ function openDeviceLens(ip) {
   }
 
   bodyEl.innerHTML = `
+    ${renderMacClaims(host.mac_claims)}
+    <button type="button" onclick="probeCards(${jsArg(ip)})" class="bham-action-btn-sm" style="margin-bottom:12px" title="Interroga separatamente ogni MAC che risponde per questo IP">🔎 Verifica quali schede rispondono</button>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <!-- Identità Hardware -->
       <div style="background:var(--bg-hover);padding:12px;border-radius:6px;border:1px solid var(--border-color)">
@@ -6275,7 +6454,7 @@ function openDeviceLens(ip) {
           <div><span class="cell-text-dim">Indirizzo IP:</span> <b class="mono">${escapeHtml(ip)}</b></div>
           <div><span class="cell-text-dim">MAC Address:</span> <span class="mono">${escapeHtml(host.mac || "—")}</span></div>
           <div><span class="cell-text-dim">Produttore (OUI):</span> <b style="color:var(--bham-modbus)">${escapeHtml(vendorName)}</b></div>
-          <div><span class="cell-text-dim">Hostname:</span> <b>${escapeHtml(host.hostname || "—")}</b> ${host.hostname_source ? `(${host.hostname_source})` : ""}</div>
+          <div><span class="cell-text-dim">Hostname:</span> <b>${escapeHtml(host.hostname || "—")}</b> ${host.hostname_source ? `(${escapeHtml(host.hostname_source)})` : ""}</div>
           <div><span class="cell-text-dim">Latenza:</span> <span class="mono">${host.response_time_ms ? host.response_time_ms + " ms" : "—"}</span></div>
         </div>
       </div>
@@ -6312,13 +6491,8 @@ function openDeviceLens(ip) {
       <div style="display:flex;gap:8px;align-items:center">
         <select id="lens-profile-select" class="bham-input" style="flex:1">
           <option value="">Seleziona profilo Modbus dalla libreria...</option>
-          <option value="schneider_pm5350">Schneider Electric PM5350 (Power Meter)</option>
-          <option value="siemens_pac3200">Siemens SENTRON PAC3200 / PAC4200</option>
-          <option value="carel_pco">Carel pCO Controller HVAC</option>
-          <option value="carlo_gavazzi_em24">Carlo Gavazzi EM24 Energy Meter</option>
-          <option value="abb_b23">ABB B23 / B24 Electricity Meter</option>
         </select>
-        <button onclick="executeLensApplyProfile('${escapeHtml(ip)}')" class="bham-action-btn-sm" style="background:var(--bham-modbus);color:#fff;padding:6px 14px;font-weight:600">
+        <button onclick="executeLensApplyProfile(${jsArg(ip)})" class="bham-action-btn-sm" style="background:var(--bham-modbus);color:#fff;padding:6px 14px;font-weight:600">
           Applica
         </button>
       </div>
@@ -6330,6 +6504,12 @@ function openDeviceLens(ip) {
   `;
 
   modal.classList.remove("hidden");
+
+  // I profili offerti sono quelli davvero presenti in libreria.
+  fetch(`${API}/profiles`).then(r => r.json()).then(list => {
+    const select = document.getElementById("lens-profile-select");
+    for (const p of list) select?.add(new Option(`${p.manufacturer || ""} ${p.name}`.trim(), p.id));
+  }).catch(() => {});
 }
 
 function closeDeviceLensModal() {
@@ -6349,7 +6529,18 @@ async function executeLensApplyProfile(ip) {
     showToast("Seleziona prima un profilo dalla lista!", "warning");
     return;
   }
-  showToast(`Profilo '${profileKey}' associato con successo a ${ip}!`, "success");
+  const devs = store.modbus.filter(d => d.ip === ip);
+  if (devs.length !== 1) {
+    showToast(devs.length
+      ? `Su ${ip} rispondono ${devs.length} slave: applicare il profilo dalla libreria, scegliendo quale.`
+      : `Nessun dispositivo Modbus rilevato su ${ip}: eseguire prima la scansione Modbus TCP.`, "warning", 6000);
+    return;
+  }
+  const res = await postAPI("/profiles/apply", {
+    slave_id: devs[0].slave_id, device_key: modbusKey(devs[0]), profile_id: profileKey,
+  });
+  if (!res || res.error) return;
+  showToast(`Profilo «${res.profile_name}» applicato allo slave ${res.slave_id} di ${ip}.`, "success");
   closeDeviceLensModal();
 }
 
@@ -6386,7 +6577,7 @@ async function wizardPopulateHardware() {
   try {
     const [ifacesData, portsData] = await Promise.all([
       fetch(`${API}/setup/network-interfaces`).then(r => r.json()).catch(() => ({ interfaces: [] })),
-      fetch(`${API}/setup/serial-ports`).then(r => r.json()).catch(() => ({ ports: [] })),
+      fetch(`${API}/setup/serial-ports`).then(r => r.json()).catch(() => []),
     ]);
 
     const ifaceSel = document.getElementById("wz-select-iface");
@@ -6394,7 +6585,7 @@ async function wizardPopulateHardware() {
     if (ifaceSel && ifacesData.interfaces) {
       ifaceSel.innerHTML = ifacesData.interfaces.map(iface => {
         const ip = iface.ip || "";
-        return `<option value="${iface.name}" data-ip="${ip}">${iface.name} (${ip || "Nessun IP"})</option>`;
+        return `<option value="${escapeHtml(iface.name)}" data-ip="${escapeHtml(ip)}">${escapeHtml(iface.name)} (${escapeHtml(ip || "Nessun IP")})</option>`;
       }).join("");
 
       if (ifacesData.interfaces.length > 0) {
@@ -6407,11 +6598,11 @@ async function wizardPopulateHardware() {
     }
 
     const portSel = document.getElementById("wz-select-port");
-    if (portSel && portsData.ports) {
-      portSel.innerHTML = portsData.ports.map(p => {
+    if (portSel && Array.isArray(portsData)) {
+      portSel.innerHTML = portsData.map(p => {
         const isRs485 = p.rs485_likely;
         const tag = isRs485 ? " ⭐ [RS485 Rilevato]" : "";
-        return `<option value="${p.port}">${p.port} - ${p.description || "Seriale"}${tag}</option>`;
+        return `<option value="${escapeHtml(p.port)}">${escapeHtml(p.port)} - ${escapeHtml(p.description || "Seriale")}${tag}</option>`;
       }).join("");
     }
   } catch (err) {
@@ -6439,13 +6630,22 @@ function wizardUpdateStatus(msg) {
   }
 }
 
-async function wizardStartExecution() {
-  wizardGoToStep(4);
-  const statusBox = document.getElementById("wz-status-box");
-  if (statusBox) statusBox.innerHTML = "";
-  const pBar = document.getElementById("wz-progress-bar");
-  if (pBar) pBar.style.width = "10%";
+async function wizardScanRTU(baudrates, parities, ids) {
+  const port = document.getElementById("wz-select-port")?.value || "";
+  const res = await postAPI("/scan/modbus/rtu", { port, baudrates, parities, stopbits: [1], id_range: ids });
+  if (!res?.session_id) {
+    wizardUpdateStatus(`❌ Scansione RS485 non avviata: ${res?.error || "nessuna risposta dal servizio"}`);
+    return null;
+  }
+  const outcome = await waitForSession(res.session_id);
+  if (outcome !== "completed") {
+    wizardUpdateStatus(outcome === "aborted" ? "Scansione RS485 interrotta." : "❌ Scansione RS485 terminata con errore.");
+    return null;
+  }
+  return store.modbus.filter(d => d.serial_params?.port === port).length;
+}
 
+async function wizardStartExecution() {
   const doIP = document.getElementById("wz-chk-ip")?.checked;
   const doSerial = document.getElementById("wz-chk-serial")?.checked;
   const subnet = document.getElementById("wz-input-subnet")?.value.trim() || "192.168.1.0/24";
@@ -6453,81 +6653,69 @@ async function wizardStartExecution() {
   const baud = parseInt(document.getElementById("wz-baudrate")?.value) || 9600;
   const range = document.getElementById("wz-range")?.value.trim() || "1-32";
   const adaptiveFallback = document.getElementById("wz-adaptive-fallback")?.checked;
+  const ids = parseIdRange(range);
+  if (doSerial && port && !ids.length) {
+    showToast("Range ID non valido: usare ad esempio «1-32».", "warning");
+    return;
+  }
 
+  wizardGoToStep(4);
+  const statusBox = document.getElementById("wz-status-box");
+  if (statusBox) statusBox.innerHTML = "";
+  const pBar = document.getElementById("wz-progress-bar");
+  const progress = pct => { if (pBar) pBar.style.width = `${pct}%`; };
   const fallbackPanel = document.getElementById("wz-fallback-panel");
   if (fallbackPanel) fallbackPanel.style.display = "none";
   const finishBtn = document.getElementById("wz-btn-finish");
   if (finishBtn) finishBtn.style.display = "none";
 
+  progress(10);
   wizardUpdateStatus("🚀 Inizializzazione Discovery Guidata...");
+  const jobs = [];
 
   if (doIP) {
     wizardUpdateStatus(`🌐 Scansione Ethernet avviata su subnet: ${subnet}...`);
-    if (pBar) pBar.style.width = "30%";
-    postAPI("/scan/ip", {
+    const watch = async (label, request) => {
+      const res = await request;
+      const outcome = res?.session_id ? await waitForSession(res.session_id) : null;
+      wizardUpdateStatus(outcome === "completed" ? `✓ ${label}: completata.` : `❌ ${label}: ${res?.error || "non completata"}`);
+    };
+    jobs.push(watch("Scansione IP", postAPI("/scan/ip", {
       subnet,
       ports: [502, 47808, 3671, 80, 443, 1911],
       concurrency: 50,
       ping_timeout_ms: 350,
       port_timeout_ms: 450,
       resolve_names: true
-    }).catch(e => console.warn(e));
-
-    postAPI("/scan/bacnet/ip", { iface: "", port: 47808, timeout: 2.0 }).catch(() => {});
+    })));
+    jobs.push(watch("Ricerca BACnet", postAPI("/scan/bacnet/ip", { iface: "", port: 47808, timeout: 2.0 })));
   }
 
   if (doSerial && port) {
-    wizardUpdateStatus(`🔌 Scansione RS485 avviata su ${port} @ ${baud} 8N1 (range ${range})...`);
-    if (pBar) pBar.style.width = "60%";
-    const initialMbCount = store.modbus.length;
-
-    postAPI("/scan/modbus/rtu", {
-      port,
-      baudrate: baud,
-      parity: "N",
-      stopbits: 1,
-      start_id: 1,
-      end_id: 32,
-      timeout_ms: 250,
-      retries: 0
-    }).catch(e => console.warn(e));
-
-    // Attendi periodo per risposte e valuta fallback adattivo
-    setTimeout(() => {
-      const newMbCount = store.modbus.length - initialMbCount;
-      if (newMbCount <= 0 && adaptiveFallback) {
-        wizardUpdateStatus("⚠️ Nessun dispositivo Modbus ha risposto a 9600 8N1.");
-        if (fallbackPanel) fallbackPanel.style.display = "block";
-      } else {
-        wizardUpdateStatus(`✓ Trovati ${newMbCount} nodi Modbus su bus seriale.`);
-      }
-      if (pBar) pBar.style.width = "100%";
-      if (finishBtn) finishBtn.style.display = "block";
-    }, 4500);
-  } else {
-    if (pBar) pBar.style.width = "100%";
-    if (finishBtn) finishBtn.style.display = "block";
-    wizardUpdateStatus("✓ Scansione completata con successo!");
+    wizardUpdateStatus(`🔌 Scansione RS485 avviata su ${port} @ ${baud} 8N1 (ID ${range})...`);
+    jobs.push(wizardScanRTU([baud], ["N"], ids).then(count => {
+      if (count === null) return;
+      wizardUpdateStatus(count ? `✓ Trovati ${count} nodi Modbus su ${port}.` : `⚠️ Nessun dispositivo Modbus ha risposto a ${baud} 8N1.`);
+      if (!count && adaptiveFallback && fallbackPanel) fallbackPanel.style.display = "block";
+    }));
+  } else if (doSerial) {
+    wizardUpdateStatus("⚠️ Nessuna porta seriale disponibile: RS485 non analizzato.");
   }
+
+  progress(50);
+  await Promise.all(jobs);
+  progress(100);
+  if (finishBtn) finishBtn.style.display = "block";
+  wizardUpdateStatus("Discovery terminata.");
 }
 
 async function wizardExecuteBaudProbe() {
-  const port = document.getElementById("wz-select-port")?.value || "";
-  if (!port) return;
-  wizardUpdateStatus("⚡ Test rapido baudrate alternativi (19200 e 38400)...");
+  if (!document.getElementById("wz-select-port")?.value) return;
+  wizardUpdateStatus("⚡ Prova a 19200 e 38400, parità N ed E, ID 1-16...");
   const fallbackPanel = document.getElementById("wz-fallback-panel");
   if (fallbackPanel) fallbackPanel.style.display = "none";
-  await postAPI("/scan/modbus/rtu", {
-    port,
-    baudrate: 19200,
-    parity: "N",
-    stopbits: 1,
-    start_id: 1,
-    end_id: 16,
-    timeout_ms: 200,
-    retries: 0
-  });
-  wizardUpdateStatus("Test 19200 inviato. Controllo risposte...");
+  const count = await wizardScanRTU([19200, 38400], ["N", "E"], parseIdRange("1-16"));
+  if (count !== null) wizardUpdateStatus(count ? `✓ Trovati ${count} nodi Modbus.` : "Nessuna risposta: provare l'ascolto passivo.");
 }
 
 async function wizardExecutePassiveSniff() {
@@ -6702,18 +6890,53 @@ document.addEventListener("click", (evt) => {
 // LIVE WATCH LIST & TRENDS MONITOR
 // ══════════════════════════════════════════════════════════════════════════════
 
+/** Numero mostrabile: gli oggetti binari BACnet rispondono active/inactive. */
+function watchNumber(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const text = String(value).toLowerCase();
+  if (["active", "true", "on"].includes(text)) return 1;
+  if (["inactive", "false", "off"].includes(text)) return 0;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function watchRegisterCount(format) {
+  const f = String(format || "");
+  return f.includes("64") || f === "double" ? 4 : (f.includes("32") || f.startsWith("float") ? 2 : 1);
+}
+
+/** Valore del punto nel formato dichiarato dalla mappa; null se la lettura è fallita. */
+function decodeWatchValue(res, format) {
+  if (!res || res.success === false) return null;
+  if (res.coils?.length) return res.coils[0] ? 1 : 0;
+  const f = String(format || "uint16").toLowerCase();
+  const n = watchRegisterCount(f);
+  if ((res.registers?.length || 0) < n) return null;
+  let words = res.registers.slice(0, n);
+  if (/swap|_le|cdab/.test(f)) words = words.reverse();
+  const view = new DataView(new ArrayBuffer(8));
+  words.forEach((w, i) => view.setUint16(i * 2, w));
+  const float = f.startsWith("float") || f === "double";
+  if (n === 4) return float ? view.getFloat64(0) : Number(f.startsWith("u") ? view.getBigUint64(0) : view.getBigInt64(0));
+  if (n === 2) return float ? view.getFloat32(0) : (f.startsWith("u") ? view.getUint32(0) : view.getInt32(0));
+  return f.startsWith("int") ? view.getInt16(0) : view.getUint16(0);
+}
+
 const WatchListManager = {
   points: [],
   intervalMs: 1000,
   timer: null,
   running: true,
+  polling: false,
   cycleCount: 0,
 
   init() {
     try {
       const saved = localStorage.getItem("bham-watchlist");
       if (saved) {
-        this.points = JSON.parse(saved);
+        this.points = JSON.parse(saved).map(p => ({
+          lastVal: null, lastDelta: null, min: null, max: null, history: [], lastUpdated: "", ...p,
+        }));
       }
     } catch (e) {
       this.points = [];
@@ -6735,8 +6958,8 @@ const WatchListManager = {
         label: p.label,
         unit: p.unit,
         scale: p.scale,
-        ip: p.ip,
-        port: p.port
+        format: p.format,
+        target: p.target
       }));
       localStorage.setItem("bham-watchlist", JSON.stringify(toSave));
     } catch (e) {}
@@ -6761,6 +6984,7 @@ const WatchListManager = {
 
   closeModal() {
     document.getElementById("modal-watchlist")?.classList.add("hidden");
+    this.stopPolling(); // a finestra chiusa non si interroga il bus
   },
 
   setFreq(ms) {
@@ -6804,8 +7028,12 @@ const WatchListManager = {
     }
   },
 
-  addModbusPoint(slaveId, address, regType = "holding", initialVal = null, label = null, unit = null, scale = 1.0, ip = null, port = null) {
-    const id = `mb-${slaveId}-${regType}-${address}`;
+  addModbusPoint(ref, address, regType = "holding", initialVal = null, label = null, unit = null, scale = 1.0, format = "uint16") {
+    const dev = findDevice("modbus", ref);
+    const slaveId = dev ? dev.slave_id : parseInt(ref);
+    if (isNaN(slaveId) || isNaN(parseInt(address))) return;
+    const target = modbusTarget(dev || { slave_id: slaveId });
+    const id = `mb-${dev ? modbusKey(dev) : slaveId}-${regType}-${address}`;
     const existing = this.points.find(p => p.id === id);
     if (existing) {
       showToast(`Punto Modbus #${slaveId}:${address} già presente nella Watch List`, "info");
@@ -6813,15 +7041,15 @@ const WatchListManager = {
     }
     const newPt = {
       id,
-      protocol: ip ? "modbus_tcp" : "modbus_rtu",
-      slave_id: parseInt(slaveId),
+      protocol: `modbus_${target.protocol}`,
+      slave_id: slaveId,
+      format: format || "uint16",
+      target,
       address: parseInt(address),
       reg_type: (regType || "holding").toLowerCase(),
       label: label || `Registro ${address}`,
       unit: unit || "",
       scale: parseFloat(scale) || 1.0,
-      ip: ip || "",
-      port: port || 502,
       lastVal: initialVal !== null ? initialVal : null,
       lastDelta: null,
       min: initialVal !== null ? initialVal : null,
@@ -6844,7 +7072,7 @@ const WatchListManager = {
       showToast(`Punto BACnet #${deviceId} ${objectType}:${instance} già presente nella Watch List`, "info");
       return;
     }
-    const numInitVal = (initialVal !== null && initialVal !== undefined && initialVal !== "—" && !isNaN(parseFloat(initialVal))) ? parseFloat(initialVal) : null;
+    const numInitVal = watchNumber(initialVal);
     const newPt = {
       id,
       protocol: "bacnet",
@@ -6886,29 +7114,36 @@ const WatchListManager = {
   },
 
   async pollCycle() {
-    if (!this.points.length) return;
+    // Con apparati lenti un giro dura più dell'intervallo: mai due insieme sul bus.
+    if (!this.points.length || this.polling) return;
+    this.polling = true;
+    try {
+      await this.readPoints();
+    } finally {
+      this.polling = false;
+    }
+  },
+
+  async readPoints() {
     this.cycleCount++;
     const cycleLabel = document.getElementById("wl-cycle-count");
     if (cycleLabel) cycleLabel.textContent = `${this.cycleCount} cicli`;
 
-    for (const pt of this.points) {
+    for (const pt of [...this.points]) {
+      if (!this.timer) return;
       try {
         let val = null;
         if (pt.protocol && pt.protocol.startsWith("modbus")) {
           const fc = pt.reg_type === "input" ? 4 : (pt.reg_type === "coil" ? 1 : (pt.reg_type === "discrete" ? 2 : 3));
           const reqBody = {
-            protocol: pt.ip ? "tcp" : "rtu",
-            port: store.config?.serial_port || "/dev/ttyUSB0",
-            ip: pt.ip || "",
-            slave_id: pt.slave_id,
+            ...(pt.target || modbusTarget({ slave_id: pt.slave_id })),
             function_code: fc,
             address: pt.address,
-            count: 1
+            count: fc < 3 ? 1 : watchRegisterCount(pt.format)
           };
           const res = await postAPI("/tools/modbus/read", reqBody);
-          if (res && res.registers && res.registers.length) {
-            val = res.registers[0] * pt.scale;
-          }
+          const raw = decodeWatchValue(res, pt.format);
+          if (raw !== null) val = raw * pt.scale;
         } else if (pt.protocol === "bacnet") {
           const reqBody = {
             device_id: pt.device_id,
@@ -6917,18 +7152,13 @@ const WatchListManager = {
             instance: pt.instance
           };
           const res = await postAPI("/tools/bacnet/read", reqBody);
-          if (res && res.success && res.value !== null && res.value !== undefined) {
-            const parsed = parseFloat(res.value);
-            if (!isNaN(parsed)) {
-              val = parsed;
-            }
-          }
+          if (res?.success) val = watchNumber(res.value);
         }
         if (val !== null) {
           if (pt.lastVal !== null) {
-            pt.lastDelta = Number((val - pt.lastVal).toFixed(2));
+            pt.lastDelta = Number((val - pt.lastVal).toPrecision(6));
           }
-          pt.lastVal = Number(val.toFixed(2));
+          pt.lastVal = Number(val.toPrecision(7));
           pt.min = pt.min === null ? pt.lastVal : Math.min(pt.min, pt.lastVal);
           pt.max = pt.max === null ? pt.lastVal : Math.max(pt.max, pt.lastVal);
           pt.history.push(pt.lastVal);
@@ -6990,17 +7220,17 @@ const WatchListManager = {
       const addrStr = pt.protocol === 'bacnet' ? `${pt.object_type}:${pt.instance}` : `${(pt.reg_type || 'HOLDING').toUpperCase()} #${pt.address}`;
       return `
         <tr>
-          <td><span class="bham-badge-proto ${protoClass}">${pt.protocol.toUpperCase()}</span></td>
+          <td><span class="bham-badge-proto ${protoClass}">${escapeHtml(pt.protocol.toUpperCase())}</span></td>
           <td class="cell-mono cell-text-main">${devStr}</td>
           <td class="cell-text-main" style="font-weight:600">${escapeHtml(pt.label)}</td>
-          <td class="cell-mono text-dim">${addrStr}</td>
-          <td class="cell-mono bham-live-val">${valStr}</td>
+          <td class="cell-mono text-dim">${escapeHtml(addrStr)}</td>
+          <td class="cell-mono bham-live-val">${escapeHtml(valStr)}</td>
           <td class="cell-mono text-dim">${minStr}</td>
           <td class="cell-mono text-dim">${maxStr}</td>
           <td class="cell-mono">${deltaBadge}</td>
           <td>${sparkSvg}</td>
           <td style="text-align:center">
-            <button onclick="WatchListManager.removePoint('${pt.id}')" class="bham-action-btn-sm" style="color:#ef4444;background:none;border:none;cursor:pointer" title="Rimuovi da Watch List">✕</button>
+            <button onclick="WatchListManager.removePoint(${jsArg(pt.id)})" class="bham-action-btn-sm" style="color:#ef4444;background:none;border:none;cursor:pointer" title="Rimuovi da Watch List">✕</button>
           </td>
         </tr>
       `;
@@ -7019,24 +7249,16 @@ const WatchListManager = {
       p.protocol === "bacnet" ? p.device_id : p.slave_id,
       p.protocol === "bacnet" ? `${p.object_type}:${p.instance}` : p.address,
       p.protocol === "bacnet" ? p.object_type : p.reg_type,
-      `"${(p.label || '').replace(/"/g, '""')}"`,
-      p.lastVal !== null ? p.lastVal : "",
-      `"${p.unit || ''}"`,
-      p.min !== null ? p.min : "",
-      p.max !== null ? p.max : "",
-      p.history.length,
-      `"${p.lastUpdated || ''}"`
+      p.label, p.lastVal, p.unit, p.min, p.max, p.history.length, p.lastUpdated
     ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `bham_watchlist_log_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(headers, rows, `bham_watchlist_log_${new Date().toISOString().slice(0, 10)}.csv`);
   }
 };
+
+// Le `const` non diventano proprietà di window: senza queste righe la Watch List
+// salvata non veniva ricaricata e i segnali acustici non partivano mai.
+window.BhamAudio = BhamAudio;
+window.WatchListManager = WatchListManager;
 
 function openWatchListModal() {
   WatchListManager.openModal();
@@ -7066,7 +7288,7 @@ function openAddWatchListPointPrompt() {
   const slaveStr = prompt("Inserisci Modbus Slave ID (es. 1):", "1");
   if (!slaveStr) return;
   const slaveId = parseInt(slaveStr);
-  const addrStr = prompt("Inserisci Indirizzo Registro (es. 40001):", "40001");
+  const addrStr = prompt("Inserisci l'indirizzo del registro a partire da 0 (il 40001 dei manuali è lo 0):", "0");
   if (!addrStr) return;
   const addr = parseInt(addrStr);
   const label = prompt("Etichetta / Descrizione (opzionale):", `Slave ${slaveId} Reg ${addr}`) || `Reg ${addr}`;
@@ -7087,16 +7309,7 @@ function openCommissioningModal(protocol, deviceId, deviceLabel) {
   const notes = document.getElementById("comm-notes-input");
   if (!modal) return;
 
-  let dev = null;
-  if (protocol === "modbus") {
-    dev = store.modbus.find(d => String(d.slave_id) === String(deviceId));
-  } else if (protocol === "bacnet") {
-    dev = store.bacnet.find(d => String(d.device_id) === String(deviceId));
-  } else if (protocol === "knx") {
-    dev = store.knx.find(d => String(d.individual_address) === String(deviceId));
-  } else if (protocol === "hosts") {
-    dev = store.hosts.find(d => String(d.ip) === String(deviceId));
-  }
+  const dev = findDevice(protocol, deviceId);
 
   const currentStatus = dev?.commissioning_status || "pending";
   const currentNotes = dev?.commissioning_notes || "";
@@ -7142,25 +7355,7 @@ async function saveCommissioningStatus() {
     const res = await postAPI("/device/commissioning-status", payload);
     if (res && (res.success || res.ok)) {
       showToast(`Stato collaudo aggiornato: ${selectedStatus.toUpperCase()}`, "success");
-      let dev = null;
-      if (currentCommTarget.protocol === "modbus") {
-        dev = store.modbus.find(d => String(d.slave_id) === String(currentCommTarget.id));
-        if (dev) { dev.commissioning_status = selectedStatus; dev.commissioning_notes = notes; }
-        renderModbusTable();
-      } else if (currentCommTarget.protocol === "bacnet") {
-        dev = store.bacnet.find(d => String(d.device_id) === String(currentCommTarget.id));
-        if (dev) { dev.commissioning_status = selectedStatus; dev.commissioning_notes = notes; }
-        renderBACnetTable();
-      } else if (currentCommTarget.protocol === "knx") {
-        dev = store.knx.find(d => String(d.individual_address) === String(currentCommTarget.id));
-        if (dev) { dev.commissioning_status = selectedStatus; dev.commissioning_notes = notes; }
-        renderKNXTable();
-      } else if (currentCommTarget.protocol === "hosts") {
-        dev = store.hosts.find(d => String(d.ip) === String(currentCommTarget.id));
-        if (dev) { dev.commissioning_status = selectedStatus; dev.commissioning_notes = notes; }
-        renderHostsTable();
-      }
-      updateCommissioningSummaryBadge();
+      handleCommissioningUpdated({ ...payload, commissioned_at: res.timestamp });
       closeCommissioningModal();
     }
   } catch (e) {
@@ -7169,44 +7364,15 @@ async function saveCommissioningStatus() {
 }
 
 function handleCommissioningUpdated(msg) {
-  const { protocol, device_id, commissioning_status, commissioning_notes, commissioned_by, commissioned_at } = msg;
-  let dev = null;
-  if (protocol === "modbus") {
-    dev = store.modbus.find(d => String(d.slave_id) === String(device_id));
-    if (dev) {
-      dev.commissioning_status = commissioning_status;
-      dev.commissioning_notes = commissioning_notes;
-      dev.commissioned_by = commissioned_by;
-      dev.commissioned_at = commissioned_at;
-      renderModbusTable();
-    }
-  } else if (protocol === "bacnet") {
-    dev = store.bacnet.find(d => String(d.device_id) === String(device_id));
-    if (dev) {
-      dev.commissioning_status = commissioning_status;
-      dev.commissioning_notes = commissioning_notes;
-      dev.commissioned_by = commissioned_by;
-      dev.commissioned_at = commissioned_at;
-      renderBACnetTable();
-    }
-  } else if (protocol === "knx") {
-    dev = store.knx.find(d => String(d.individual_address) === String(device_id));
-    if (dev) {
-      dev.commissioning_status = commissioning_status;
-      dev.commissioning_notes = commissioning_notes;
-      dev.commissioned_by = commissioned_by;
-      dev.commissioned_at = commissioned_at;
-      renderKNXTable();
-    }
-  } else if (protocol === "hosts") {
-    dev = store.hosts.find(d => String(d.ip) === String(device_id));
-    if (dev) {
-      dev.commissioning_status = commissioning_status;
-      dev.commissioning_notes = commissioning_notes;
-      dev.commissioned_by = commissioned_by;
-      dev.commissioned_at = commissioned_at;
-      renderHostsTable();
-    }
+  const dev = findDevice(msg.protocol, msg.identifier);
+  if (dev) {
+    Object.assign(dev, {
+      commissioning_status: msg.status,
+      commissioning_notes: msg.notes,
+      commissioned_by: msg.commissioned_by,
+      commissioned_at: msg.commissioned_at,
+    });
+    ({ modbus: renderModbusTable, bacnet: renderBACnetTable, knx: renderKNXTable, ip: renderHostsTable })[msg.protocol]?.();
   }
   updateCommissioningSummaryBadge();
 }

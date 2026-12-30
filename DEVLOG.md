@@ -3,6 +3,12 @@
 > Registro cronologico delle sessioni di sviluppo.
 > File: `/home/giuliano/Documenti/BHAM/DEVLOG.md`
 
+## Sessione 36 – 2026-12-30 – VERSIONE 1.6.1 (REVISIONE, COMPONENTI ESTERNI, DEMO ISOLATA)
+- **Revisione della 1.5.0**: difetti confermati sul codice e corretti, ognuno con un test in `tests/test_revisione_15.py`.
+- **Nuovi moduli**: `core/companions.py`, `core/integrations.py`, `core/origin.py`, `scanners/mac_probe.py`, `scripts/prova_banco.py`.
+- Demo Mode senza rete né porte vere, mappe per linea, test in cartella temporanea. Dettaglio in `CHANGELOG.md` e `AUDIT.md`.
+- Da fare in campo: RS485, BACnet e KNX reali, conflitto IP reale, installazione di Npcap su un PC che non lo ha.
+
 ## Sessione 35 – 2026-12-26 – VERSIONE 1.5.0 (CENTRO COLLAUDO & BACNET REALE)
 - **Centro Collaudo**: `core/plant_doctor.py`, `core/trend_recorder.py`, `core/acceptance.py`, archivio SQLite `core/commissioning_store.py`, API `api/commissioning.py`, interfaccia `frontend/js/commissioning.js`.
 - **BACnet reale**: client unico `scanners/bacnet_client.py`, verificato contro un dispositivo bacpypes3 su loopback.

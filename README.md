@@ -8,6 +8,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ## 🌟 Caratteristiche Principali
 
+- **🧰 Componenti esterni e verifica dei MAC (v1.6.1)**: `bham --setup` controlla e installa Npcap, driver USB-RS485 e regola del firewall; due schede sullo stesso IP vengono segnalate e interrogate separatamente.
 - **✅ Centro Collaudo (v1.5.0)**:
   - **Diagnosi d'impianto**: 12 regole sui dati già raccolti (Device ID duplicati, conflitti IP, parametri RS485 incoerenti, punti in avaria, host non censiti, servizi in chiaro), con prove e azione consigliata
   - **Registratore Trend**: campionamento Modbus/BACnet nel demone e su disco, anche a browser chiuso, con soglie, eventi ed esportazione CSV
@@ -128,7 +129,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ---
 
-## 🚀 Installazione & Avvio (Windows e Linux) – v1.5.0
+## 🚀 Installazione & Avvio (Windows e Linux) – v1.6.1
 
 Un solo comando, identico su entrambi i sistemi. Il launcher `bham.py` legge `requirements.txt`,
 mostra l'elenco dei pacchetti mancanti, chiede conferma, crea il `.venv` isolato, installa tutto,

@@ -52,13 +52,22 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
     points: list[dict[str, Any]] = []
     all_maps = maps_manager.get_all_maps()
 
+    # Una mappa senza linea vale per il primo dispositivo con quell'ID che non ne
+    # abbia una propria. Gli omonimi su altri canali restano da esportare a parte.
+    mapped: set[str] = set()
+    devices = list(state.modbus_devices.items())
+
     # Mappe registrate in MapsManager
-    for slave_id, entries in all_maps.items():
+    for map_key, entries in all_maps.items():
+        if not entries:
+            continue
+        slave_id = entries[0].slave_id
         dev_label = f"Slave_{slave_id}"
         dev_desc = ""
         # Cerca nei dispositivi scoperti per arricchire il nome
-        for k, dev in state.modbus_devices.items():
-            if dev.slave_id == slave_id:
+        for k, dev in devices:
+            if k == map_key or (map_key == slave_id and dev.slave_id == slave_id and k not in all_maps):
+                mapped.add(k)
                 if dev.product_name or dev.vendor_name:
                     dev_label = f"{dev.vendor_name or ''} {dev.product_name or ''} (ID {slave_id})".strip()
                 dev_desc = dev.device_description or ""
@@ -67,6 +76,8 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
         for e in entries:
             tag_name = e.label or f"DEV{slave_id}_R{e.register}"
             niag_reg, niag_type, rw = _normalize_reg_type(e.register_type)
+            if e.access in ("ro", "rw"):
+                rw = e.access.upper()
             points.append({
                 "tag_name": tag_name,
                 "protocol": "MODBUS",
@@ -85,8 +96,8 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
             })
 
     # Punti da dispositivi scoperti senza mappa formale ma con registri
-    for k, dev in state.modbus_devices.items():
-        if dev.slave_id in all_maps and all_maps[dev.slave_id]:
+    for k, dev in devices:
+        if k in mapped:
             continue
         dev_label = f"{dev.vendor_name or 'Modbus'} {dev.product_name or ''} (ID {dev.slave_id})".strip()
         for reg_addr, reg_val in dev.registers.items():
@@ -121,7 +132,7 @@ def export_scada_tags(format_type: str = "standard_csv") -> tuple[str, str, str]
             })
 
     # 2. Raccoglie i punti BACnet
-    for dev_id, bdev in state.bacnet_devices.items():
+    for dev_id, bdev in list(state.bacnet_devices.items()):
         dev_label = f"{bdev.vendor_name or 'BACnet'} {bdev.model_name or ''} ({dev_id})".strip()
         for obj in normalize_objects(bdev.object_list):
             if not obj["identifier"]:

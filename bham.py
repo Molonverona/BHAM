@@ -7,6 +7,7 @@ Uso:
     python bham.py --yes        # installa senza chiedere conferma
     python bham.py --check      # verifica solo le dipendenze (exit 0 = OK, 1 = mancanti)
     python bham.py --no-browser # non aprire automaticamente il browser
+    python bham.py --setup      # installa o ripara librerie, Npcap, driver e firewall, poi esce
     python bham.py --no-reload  # avvia senza auto-reload (uso in campo)
 """
 from __future__ import annotations
@@ -127,28 +128,16 @@ def offer_install_python(assume_yes: bool) -> str | None:
     return find_compatible_python()
 
 
-def check_and_offer_npcap(assume_yes: bool) -> None:
-    """Su Windows, rileva se Npcap è presente e propone il download se mancante."""
-    if not IS_WINDOWS:
-        return
+def check_external_components(assume_yes: bool, optional: bool = False) -> int:
+    """Verifica Npcap, driver USB-RS485 e firewall, e propone di installare ciò che manca."""
     try:
-        from core.system_requirements import check_npcap_installed, download_npcap
-        if check_npcap_installed():
-            return
-        print("\n" + "!" * 64)
-        print("  ⚠️  ATTENZIONE (Windows): Driver Npcap non rilevato nel sistema.")
-        print("     Lo sniffer di rete passivo (ARP / L2) richiede Npcap (wpcap.dll).")
-        print("     Senza Npcap, BHAM funzionerà per Modbus, BACnet/IP e KNX,")
-        print("     ma non potrà intercettare pacchetti ARP raw sulla scheda LAN.")
-        print("!" * 64)
-        if ask("Desideri scaricare l'installer ufficiale di Npcap adesso? [S/n]: ", assume_yes):
-            npcap_exe = download_npcap()
-            print(f"[OK] Npcap scaricato con successo in: {npcap_exe}")
-            print("Avvio installer Npcap (richiede privilegi di Amministratore)...")
-            print("IMPORTANTE: seleziona 'Install Npcap in WinPcap API-compatible Mode'.")
-            subprocess.Popen([str(npcap_exe)], shell=True)
+        from core.companions import run_setup
+        print("\nComponenti esterni:")
+        # Le librerie Python le ha già sistemate setup(), nel .venv.
+        return run_setup(lambda q: ask(q, assume_yes), optional=optional, skip=("python",))
     except Exception as exc:
-        print(f"[!] Impossibile verificare o scaricare Npcap: {exc}")
+        print(f"[!] Verifica dei componenti esterni non riuscita: {exc}")
+        return 1
 
 
 def supported_list() -> str:
@@ -382,6 +371,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="BHAM launcher")
     parser.add_argument("--yes", "-y", action="store_true", help="installa senza chiedere")
     parser.add_argument("--check", action="store_true", help="verifica solo le dipendenze")
+    parser.add_argument("--setup", action="store_true",
+                        help="installa o ripara librerie e componenti esterni (Npcap, driver, firewall), poi esce")
     parser.add_argument("--no-browser", action="store_true", help="disabilita l'apertura automatica del browser")
     parser.add_argument("--no-reload", action="store_true", help="disabilita auto-reload")
     parser.add_argument("--demo", action="store_true", help="avvia in modalità simulazione impianto virtuale (Demo Mode)")
@@ -418,8 +409,14 @@ def main() -> int:
         if not setup(missing, args.yes):
             return 1
 
-    if IS_WINDOWS and not args.check:
-        check_and_offer_npcap(args.yes)
+    if args.setup:
+        return check_external_components(args.yes, optional=True)
+    # Agli avvii successivi si chiede solo se la cattura non può funzionare:
+    # firewall e driver si sistemano con --setup o dalle Impostazioni.
+    if IS_WINDOWS:
+        from core.system_requirements import check_npcap_installed
+        if not check_npcap_installed():
+            check_external_components(args.yes)
 
     return start(reload=not args.no_reload, auto_open=not args.no_browser)
 

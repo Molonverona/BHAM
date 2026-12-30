@@ -133,6 +133,23 @@ def _safe_close(app) -> None:
         pass
 
 
+def _prefix_length(ip: str) -> int:
+    """
+    Prefisso della scheda che ha `ip`. Decide l'indirizzo di broadcast del
+    Who-Is: con un /24 fisso, su una rete /22 tre host su quattro restano muti.
+    """
+    if ip.startswith("127."):
+        return 8
+    from core.hw_discovery import list_network_interfaces
+    try:
+        for nic in list_network_interfaces():
+            if nic.get("ip") == ip and nic.get("netmask"):
+                return ipaddress.ip_network(f"0.0.0.0/{nic['netmask']}").prefixlen
+    except (OSError, ValueError) as exc:
+        logger.warning("Maschera di %s non determinata, uso /24: %s", ip, exc)
+    return 24
+
+
 class BACnetScanner(BaseScanner):
 
     def __init__(self, session_id: str) -> None:
@@ -164,6 +181,7 @@ class BACnetScanner(BaseScanner):
             return
         except Exception as exc:
             log.error("BACnet scan error: %s", exc, exc_info=True)
+            state.update_session(self.session_id, error_message=str(exc))
             state.finish_session(self.session_id, ScanStatus.ERROR)
             return
 
@@ -240,8 +258,8 @@ class BACnetScanner(BaseScanner):
                 raise
             except Exception as reg_err:
                 _safe_close(app)
-                log.warning("Impossibile registrare Foreign Device su %s:%d: %s", bbmd_ip, bbmd_port, reg_err)
-                return
+                raise RuntimeError(
+                    f"Registrazione presso il BBMD {bbmd_ip}:{bbmd_port} non riuscita: {reg_err}") from reg_err
 
             try:
                 fut = app.who_is(timeout=max(1, int(round(WHOIS_WINDOW))))
@@ -290,6 +308,7 @@ class BACnetScanner(BaseScanner):
             return
 
         # Finestra di ascolto per porta (più breve se scansioniamo molte porte)
+        bind_errors: list[str] = []
         window = WHOIS_WINDOW if len(target_ports) == 1 else max(1.5, WHOIS_WINDOW / len(target_ports))
 
         for idx, port in enumerate(target_ports):
@@ -308,8 +327,7 @@ class BACnetScanner(BaseScanner):
                 vendorName="BHAM",
             )
 
-            cidr = "/8" if host_ip.startswith("127.") else "/24"
-            bind_str = f"{host_ip}{cidr}:{port}" if "/" not in host_ip else f"{host_ip}:{port}"
+            bind_str = f"{host_ip}/{_prefix_length(host_ip)}:{port}" if "/" not in host_ip else f"{host_ip}:{port}"
             app = None
             try:
                 bind_addr = IPv4Address(bind_str)
@@ -323,6 +341,7 @@ class BACnetScanner(BaseScanner):
             except Exception as bind_err:
                 _safe_close(app)
                 log.warning("Impossibile effettuare bind su %s: %s (porta in uso?)", bind_str, bind_err)
+                bind_errors.append(f"{port_label(port)}: {bind_err}")
                 continue
 
             fut = app.who_is(timeout=max(1, int(round(window))))
@@ -362,6 +381,11 @@ class BACnetScanner(BaseScanner):
                     await asyncio.sleep(0.03)
                 except Exception:
                     pass
+
+        # Nessuna porta aperta: «0 dispositivi» sarebbe una risposta falsa.
+        if bind_errors and len(bind_errors) == len(target_ports):
+            raise RuntimeError(
+                f"Nessuna porta BACnet apribile su {host_ip} (in uso da un altro programma?) – " + "; ".join(bind_errors))
 
     # =========================================================================
     # Read Property (enrich discovered devices)
@@ -468,9 +492,10 @@ def unit_label(units: Any) -> str:
     return _UNIT_LABELS.get(text.lower(), text)
 
 
-async def _list_objects(client, address: str, device_id: int, timeout: float) -> tuple[list[Any], bool]:
+async def _list_objects(client, address: str, device_id: int, timeout: float) -> tuple[list[Any], int]:
     """
-    Elenco degli oggetti del dispositivo; il secondo valore dice se è completo.
+    Elenco degli oggetti del dispositivo; il secondo valore è il numero
+    dichiarato dal dispositivo, 0 se l'elenco è solo un sondaggio.
 
     I controllori privi di segmentazione rispondono Abort alla lettura integrale
     di object-list appena l'elenco supera una APDU: in quel caso si legge
@@ -478,10 +503,11 @@ async def _list_objects(client, address: str, device_id: int, timeout: float) ->
     """
     from scanners.bacnet_client import BACnetError, BACnetTimeout
 
+    count = 0
     try:
         val = await client.read(address, "device", device_id, _PROP_OBJ_LIST, timeout=timeout)
         if val:
-            return list(val), True
+            return list(val), len(val)
     except BACnetTimeout:
         raise
     except BACnetError as exc:
@@ -489,18 +515,24 @@ async def _list_objects(client, address: str, device_id: int, timeout: float) ->
 
     try:
         count = int(await client.read(address, "device", device_id, _PROP_OBJ_LIST, index=0, timeout=timeout))
-        items = []
-        for idx in range(1, count + 1):
-            # Oltre il tetto conta solo il numero, non il contenuto.
-            if idx > MAX_EXPLORED_OBJECTS:
-                items.append(None)
-                continue
+    except BACnetTimeout:
+        raise
+    except (BACnetError, TypeError, ValueError) as exc:
+        logger.debug("lunghezza di object-list non leggibile su device %d: %s", device_id, exc)
+
+    items: list[Any] = []
+    # Oltre il tetto conta solo il numero dichiarato, non il contenuto.
+    for idx in range(1, min(count, MAX_EXPLORED_OBJECTS) + 1):
+        try:
             items.append(await client.read(
                 address, "device", device_id, _PROP_OBJ_LIST, index=idx, timeout=timeout))
-        if items:
-            return items, True
-    except (BACnetError, TypeError, ValueError) as exc:
-        logger.debug("object-list non leggibile per indice su device %d: %s", device_id, exc)
+        except BACnetTimeout:
+            raise
+        except BACnetError as exc:
+            # Un indice rifiutato non annulla gli oggetti già letti.
+            logger.debug("object-list[%d] non leggibile su device %d: %s", idx, device_id, exc)
+    if items:
+        return items, count
 
     # Ultima risorsa: sondaggio delle istanze più comuni.
     return [
@@ -508,11 +540,14 @@ async def _list_objects(client, address: str, device_id: int, timeout: float) ->
         for kind in ("analog-input", "analog-output", "analog-value",
                      "binary-input", "binary-output", "binary-value")
         for inst in range(0, 6)
-    ], False
+    ], 0
 
 
-async def _read_objects(client, address: str, identifiers: list[Any], probing: bool) -> list[dict[str, Any]]:
-    """Legge nome, valore, unità e status flags degli oggetti indicati."""
+async def _read_objects(client, address: str, identifiers: list[Any], probing: bool) -> tuple[list[dict[str, Any]], bool]:
+    """
+    Legge nome, valore, unità e status flags degli oggetti indicati. Il secondo
+    valore è False se il dispositivo ha smesso di rispondere prima della fine.
+    """
     from core.bacnet_objects import parse_status_flags, split_identifier
     from scanners.bacnet_client import BACnetError, BACnetTimeout
 
@@ -525,7 +560,7 @@ async def _read_objects(client, address: str, identifiers: list[Any], probing: b
             continue
         if silent >= 2:
             logger.warning("%s ha smesso di rispondere: esplorazione interrotta", address)
-            break
+            return objects, False
 
         values: dict[str, Any] = {}
         props = ["object-name", "present-value", "status-flags"]
@@ -559,7 +594,7 @@ async def _read_objects(client, address: str, identifiers: list[Any], probing: b
             "units": unit_label(values.get("units")),
             "status_flags": parse_status_flags(values.get("status-flags")),
         })
-    return objects
+    return objects, True
 
 
 async def explore_bacnet_objects(
@@ -572,6 +607,14 @@ async def explore_bacnet_objects(
     and their presentValue, objectName, units, and outOfService status.
     """
     dev = state.bacnet_devices.get(device_id)
+    from core.simulator import simulator
+    if simulator.is_active:
+        objects = simulator.get_bacnet_objects(device_id)
+        return {
+            "device_id": device_id, "address": dev.address if dev else address,
+            "count": len(objects), "total_objects": len(objects), "truncated": False,
+            "error": None if objects else "Dispositivo assente dall'impianto simulato.", "objects": objects,
+        }
     target_addr_str = address or (dev.address if dev else None)
     if not target_addr_str:
         return {
@@ -584,9 +627,9 @@ async def explore_bacnet_objects(
 
     try:
         async with bacnet_client(target_addr_str) as client:
-            identifiers, complete = await _list_objects(client, target_addr_str, device_id, timeout)
-            discovered_objects = await _read_objects(
-                client, target_addr_str, identifiers[:MAX_EXPLORED_OBJECTS], probing=not complete,
+            identifiers, declared = await _list_objects(client, target_addr_str, device_id, timeout)
+            discovered_objects, finished = await _read_objects(
+                client, target_addr_str, identifiers[:MAX_EXPLORED_OBJECTS], probing=not declared,
             )
     except Exception as exc:
         return {
@@ -595,7 +638,7 @@ async def explore_bacnet_objects(
             "objects": dev.object_list if dev else [],
         }
 
-    total = len(identifiers) if complete else len(discovered_objects)
+    total = declared or len(discovered_objects)
     if total > MAX_EXPLORED_OBJECTS:
         logger.warning(
             "Device BACnet %d: %d oggetti dichiarati, esplorati i primi %d",
@@ -603,7 +646,9 @@ async def explore_bacnet_objects(
         )
 
     # Aggiorna lo stato se il dispositivo è censito
-    if dev and discovered_objects:
+    # (riletto ora: durante l'I/O può essere stato rimosso o collaudato).
+    dev = state.bacnet_devices.get(device_id)
+    if dev and discovered_objects and (finished or not dev.object_list):
         dev.object_list = discovered_objects
         state.upsert_bacnet(dev)
 
@@ -612,7 +657,8 @@ async def explore_bacnet_objects(
         "address": target_addr_str,
         "count": len(discovered_objects),
         "total_objects": total,
-        "truncated": total > MAX_EXPLORED_OBJECTS,
+        "truncated": total > MAX_EXPLORED_OBJECTS or not finished,
+        "error": None if finished else "Il dispositivo ha smesso di rispondere: elenco parziale.",
         "objects": discovered_objects,
     }
 
@@ -696,6 +742,7 @@ async def read_bdt(bbmd_ip: str, bbmd_port: int = 47808, timeout: float = 3.0) -
     """
     Legge la Broadcast Distribution Table (BDT) da un BBMD BACnet/IP
     inviando un messaggio BVLL Read-Broadcast-Distribution-Table (0x81 0x02 0x00 0x04).
+    Solleva un'eccezione se il BBMD non risponde o rifiuta.
     """
     import struct
     loop = asyncio.get_running_loop()
@@ -718,14 +765,10 @@ async def read_bdt(bbmd_ip: str, bbmd_port: int = 47808, timeout: float = 3.0) -
                 return decode_bdt_payload(payload)
             elif func == 0x00:  # BVLL-Result
                 res_code = struct.unpack("!H", data[4:6])[0] if len(data) >= 6 else -1
-                logger.warning("BBMD %s:%d ha risposto con BVLL-Result NAK: 0x%04X", bbmd_ip, bbmd_port, res_code)
-        return []
+                raise ConnectionError(f"richiesta rifiutata dal dispositivo (BVLL-Result 0x{res_code & 0xFFFF:04X})")
+        raise ConnectionError("risposta non riconosciuta")
     except asyncio.TimeoutError:
-        logger.debug("Timeout nella lettura BDT da BBMD %s:%d", bbmd_ip, bbmd_port)
-        return []
-    except Exception as exc:
-        logger.warning("Errore interrogazione BDT da %s:%d: %s", bbmd_ip, bbmd_port, exc)
-        return []
+        raise ConnectionError(f"nessuna risposta da {bbmd_ip}:{bbmd_port}") from None
     finally:
         if transport and not transport.is_closing():
             transport.close()
@@ -735,6 +778,7 @@ async def read_fdt(bbmd_ip: str, bbmd_port: int = 47808, timeout: float = 3.0) -
     """
     Legge la Foreign Device Table (FDT) da un BBMD BACnet/IP
     inviando un messaggio BVLL Read-Foreign-Device-Table (0x81 0x06 0x00 0x04).
+    Solleva un'eccezione se il BBMD non risponde o rifiuta.
     """
     import struct
     loop = asyncio.get_running_loop()
@@ -757,14 +801,10 @@ async def read_fdt(bbmd_ip: str, bbmd_port: int = 47808, timeout: float = 3.0) -
                 return decode_fdt_payload(payload)
             elif func == 0x00:  # BVLL-Result
                 res_code = struct.unpack("!H", data[4:6])[0] if len(data) >= 6 else -1
-                logger.warning("BBMD %s:%d ha risposto con BVLL-Result NAK: 0x%04X", bbmd_ip, bbmd_port, res_code)
-        return []
+                raise ConnectionError(f"richiesta rifiutata dal dispositivo (BVLL-Result 0x{res_code & 0xFFFF:04X})")
+        raise ConnectionError("risposta non riconosciuta")
     except asyncio.TimeoutError:
-        logger.debug("Timeout nella lettura FDT da BBMD %s:%d", bbmd_ip, bbmd_port)
-        return []
-    except Exception as exc:
-        logger.warning("Errore interrogazione FDT da %s:%d: %s", bbmd_ip, bbmd_port, exc)
-        return []
+        raise ConnectionError(f"nessuna risposta da {bbmd_ip}:{bbmd_port}") from None
     finally:
         if transport and not transport.is_closing():
             transport.close()
@@ -781,11 +821,9 @@ async def get_bbmd_tables(bbmd_ip: str, bbmd_port: int = 47808, timeout: float =
     )
     bdt = bdt_res if isinstance(bdt_res, list) else []
     fdt = fdt_res if isinstance(fdt_res, list) else []
-    err = None
-    if isinstance(bdt_res, Exception):
-        err = f"BDT: {bdt_res}"
-    elif isinstance(fdt_res, Exception):
-        err = f"FDT: {fdt_res}"
+    # Una tabella vuota e un BBMD muto non sono la stessa diagnosi.
+    failed = [f"{name}: {res}" for name, res in (("BDT", bdt_res), ("FDT", fdt_res)) if isinstance(res, Exception)]
+    err = "; ".join(failed) or None
 
     return {
         "bbmd_ip": bbmd_ip,

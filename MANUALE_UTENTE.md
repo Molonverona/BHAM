@@ -1,5 +1,5 @@
 # BHAM – BACS Help Auto Mapper
-## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.5.0)
+## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.6.1)
 
 ---
 
@@ -779,3 +779,12 @@ L'esito è sigillato con SHA-256, annotato nel Registro Manovre e riportato nei 
 ### 27.4 BACnet: cosa cambia rispetto alla 1.3.0
 
 Lettura, forzatura e rilascio dei punti BACnet reali ora funzionano: nelle versioni precedenti fallivano sempre. Sono stati provati contro un dispositivo BACnet in locale, **non** ancora su controllori di altri costruttori. Prima di usare le forzature su un impianto in marcia, provarle su un punto non critico e verificare l'effetto sul campo.
+
+---
+
+## Componenti esterni, integrazione e verifica dei MAC
+
+- **Componenti esterni**: Impostazioni › Diagnostica mostra che cosa manca (Npcap, driver USB-RS485, regola del firewall) con il pulsante per installarlo. Da riga di comando: `bham --setup`. Le richieste di Windows si confermano sul PC che esegue BHAM. Npcap gratuito è ammesso su un massimo di 5 PC.
+- **Modalità Integrazione Avanzata**: Impostazioni › Sicurezza. Elenca i siti che possono leggere i dati e comandare BHAM dal browser di questo PC. Con `*` lo può fare qualunque sito aperto: usarlo solo per il tempo necessario.
+- **Due MAC sullo stesso IP**: BHAM li segnala. In Device Lens, «Verifica quali schede rispondono» interroga ogni scheda e ne separa porte e nome.
+- **Demo Mode**: non usa mai la rete né le porte seriali.

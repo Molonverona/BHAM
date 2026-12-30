@@ -165,7 +165,9 @@ class TrendRecorder:
                     break
                 # Cadenza fissa sull'origine: la durata delle letture non si
                 # accumula come deriva. I cicli mancati si contano, non si rincorrono.
-                due = int(elapsed // campaign.interval_s) + 1
+                # Il timer può svegliarsi qualche millisecondo prima della
+                # scadenza: senza `tick + 1` lo stesso ciclo verrebbe ripetuto.
+                due = max(tick + 1, int(elapsed // campaign.interval_s) + 1)
                 campaign.overruns += max(0, due - tick - 1)
                 tick = due
                 delay = started + tick * campaign.interval_s - time.monotonic()

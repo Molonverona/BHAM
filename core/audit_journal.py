@@ -334,7 +334,15 @@ class AuditJournal:
             "errors": errors,
         }
 
-    def list_entries(self, limit: int = 100, reverse: bool = True) -> list[dict[str, Any]]:
+    def certified_dump(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """
+        Tutte le voci e la verifica della stessa identica versione del file: una
+        manovra registrata fra le due letture darebbe un sigillo che non torna.
+        """
+        with self._lock:
+            return self.list_entries(limit=None, reverse=False), self.verify_integrity()
+
+    def list_entries(self, limit: Optional[int] = 100, reverse: bool = True) -> list[dict[str, Any]]:
         """Return the most recent journal entries."""
         if not self._path.exists():
             return []
