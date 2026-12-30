@@ -108,6 +108,12 @@ EXTRA_TARGETS = [
     (ROOT / "installer" / "bham.iss", [
         (r'(#define MyAppVersion\s*")[^"]+', r'\g<1>{v}'),
     ]),
+    (ROOT / "README.md", [
+        (r"(Installazione & Avvio \(Windows e Linux\) – v)\d+\.\d+\.\d+", r"\g<1>{v}"),
+    ]),
+    (ROOT / "API_REFERENCE.md", [
+        (r"(\*\*Version:\*\* )\d+\.\d+\.\d+", r"\g<1>{v}"),
+    ]),
     # Launcher a doppio clic Windows: versione mostrata in testata.
     (ROOT / "bham.bat", [
         (r'(set "BHAM_VERSION=)\d+\.\d+\.\d+', r"\g<1>{v}"),
@@ -128,7 +134,7 @@ RELEASE_FILES = [
     "MANUALE_UTENTE.md", "frontend/MANUALE_UTENTE.md",
     "scripts/package_deb.sh", "scripts/install.sh", ".env.example", "installer/bham.iss",
     "bham.bat", "scripts/bootstrap_windows.ps1", "core/system_requirements.py",
-    "CHANGELOG.md",
+    "CHANGELOG.md", "README.md", "API_REFERENCE.md",
 ]
 
 

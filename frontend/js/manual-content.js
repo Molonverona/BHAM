@@ -34,7 +34,8 @@ const MANUAL_DATA = {
       { id: "install_v12", title: "24. Installazione Windows & Avvio Standalone"},
       { id: "resources_v125", title: "25. Risorse Esclusive & Controllo Generale"},
       { id: "drivers_v130", title: "26. Driver di Protocollo & Verifica su Librerie Reali" },
-      { id: "commissioning_v150", title: "27. Centro Collaudo: Diagnosi, Trend & Prove" }
+      { id: "commissioning_v150", title: "27. Centro Collaudo: Diagnosi, Trend & Prove" },
+      { id: "components_v161", title: "28. Componenti Esterni, Integrazione & Verifica MAC" }
     ],
     content: {
       intro: `
@@ -659,6 +660,34 @@ const MANUAL_DATA = {
           <li>Lettura, forzatura e rilascio su dispositivi reali ora funzionano: prima della 1.5.0 fallivano sempre.</li>
           <li>Sono stati provati su un dispositivo in locale, non ancora su controllori di altri costruttori: iniziare da un punto non critico e verificare l'effetto sul campo.</li>
         </ul>
+      `,
+      components_v161: `
+        <h3>28. Componenti Esterni, Integrazione &amp; Verifica dei MAC (v1.6.1)</h3>
+
+        <h4>Componenti esterni</h4>
+        <ul>
+          <li><strong>Impostazioni › Diagnostica</strong> mostra che cosa manca (Npcap, driver USB-RS485, regola del firewall) e lo installa. Da riga di comando: <code>bham --setup</code>.</li>
+          <li>Gli installer arrivano dal sito ufficiale e partono solo con la firma digitale del produttore. Le richieste di Windows si confermano sul PC che esegue BHAM.</li>
+          <li>Npcap gratuito è ammesso su un massimo di 5 PC e le sue finestre vanno confermate a mano.</li>
+        </ul>
+
+        <h4>Due MAC sullo stesso IP</h4>
+        <ul>
+          <li>BHAM lo segnala e conserva i dati di ogni scheda.</li>
+          <li>In Device Lens, «Verifica quali schede rispondono» interroga ogni MAC e ne separa porte e nome. Solo sulla rete locale.</li>
+        </ul>
+
+        <h4>Modalità Integrazione Avanzata</h4>
+        <ul>
+          <li><strong>Impostazioni › Sicurezza</strong>: elenca i siti che possono leggere i dati e comandare BHAM dal browser di questo PC, senza token. È spenta finché non la si attiva.</li>
+          <li>Con <code>*</code> è ammesso qualunque sito aperto: usarlo solo per il tempo necessario. Safe Mode resta valido.</li>
+        </ul>
+
+        <h4>Demo Mode e mappe</h4>
+        <ul>
+          <li>La Demo Mode non usa mai la rete né le porte seriali.</li>
+          <li>Due dispositivi con lo stesso Slave ID su linee diverse possono avere mappe distinte: aggiungere <code>device_key</code> nel JSON, per esempio <code>COM3-1</code>.</li>
+        </ul>
       `
     }
   },
@@ -691,7 +720,8 @@ const MANUAL_DATA = {
       { id: "install_v12", title: "24. Windows Installation & Standalone Startup"},
       { id: "resources_v125", title: "25. Exclusive Resources & General Review"},
       { id: "drivers_v130", title: "26. Protocol Drivers & Real-Library Verification" },
-      { id: "commissioning_v150", title: "27. Commissioning Center: Diagnosis, Trends & Tests" }
+      { id: "commissioning_v150", title: "27. Commissioning Center: Diagnosis, Trends & Tests" },
+      { id: "components_v161", title: "28. External Components, Integration & MAC Check" }
     ],
     content: {
       intro: `
@@ -1316,6 +1346,34 @@ const MANUAL_DATA = {
           <li>Reading, overriding and relinquishing real devices now work: before 1.5.0 they always failed.</li>
           <li>They were tested on a local device, not yet on third-party controllers: start with a non-critical point and check the effect in the field.</li>
         </ul>
+      `,
+      components_v161: `
+        <h3>28. External Components, Integration &amp; MAC Check (v1.6.1)</h3>
+
+        <h4>External components</h4>
+        <ul>
+          <li><strong>Settings › Diagnostics</strong> shows what is missing (Npcap, USB-RS485 driver, firewall rule) and installs it. From the command line: <code>bham --setup</code>.</li>
+          <li>Installers come from the official site and run only with the publisher's digital signature. Windows prompts are confirmed on the PC running BHAM.</li>
+          <li>Free Npcap is allowed on up to 5 PCs and its windows must be confirmed by hand.</li>
+        </ul>
+
+        <h4>Two MACs on the same IP</h4>
+        <ul>
+          <li>BHAM reports it and keeps the data of each card.</li>
+          <li>In Device Lens, the card check queries each MAC and separates its ports and name. Local network only.</li>
+        </ul>
+
+        <h4>Advanced Integration Mode</h4>
+        <ul>
+          <li><strong>Settings › Security</strong>: lists the websites that can read data and command BHAM from this PC's browser, without a token. It is off until you enable it.</li>
+          <li>With <code>*</code> any open website is allowed: use it only as long as needed. Safe Mode still applies.</li>
+        </ul>
+
+        <h4>Demo Mode and maps</h4>
+        <ul>
+          <li>Demo Mode never uses the network or serial ports.</li>
+          <li>Two devices with the same slave ID on different lines can have separate maps: add <code>device_key</code> to the JSON, for example <code>COM3-1</code>.</li>
+        </ul>
       `
     }
   },
@@ -1348,7 +1406,8 @@ const MANUAL_DATA = {
       { id: "install_v12", title: "24. Instalación en Windows y Arranque Standalone"},
       { id: "resources_v125", title: "25. Recursos Exclusivos y Revisión General"},
       { id: "drivers_v130", title: "26. Controladores de Protocolo y Verificación Real" },
-      { id: "commissioning_v150", title: "27. Centro de Puesta en Marcha: Diagnóstico, Tendencias y Pruebas" }
+      { id: "commissioning_v150", title: "27. Centro de Puesta en Marcha: Diagnóstico, Tendencias y Pruebas" },
+      { id: "components_v161", title: "28. Componentes Externos, Integración y Verificación MAC" }
     ],
     content: {
       intro: `
@@ -1914,6 +1973,34 @@ const MANUAL_DATA = {
         <ul>
           <li>La lectura, el forzado y la liberación en dispositivos reales ya funcionan: antes de la 1.5.0 fallaban siempre.</li>
           <li>Se han probado con un dispositivo local, todavía no con controladores de otros fabricantes: empieza por un punto no crítico y comprueba el efecto en campo.</li>
+        </ul>
+      `,
+      components_v161: `
+        <h3>28. Componentes Externos, Integración y Verificación de MAC (v1.6.1)</h3>
+
+        <h4>Componentes externos</h4>
+        <ul>
+          <li><strong>Ajustes › Diagnóstico</strong> muestra lo que falta (Npcap, controlador USB-RS485, regla del firewall) y lo instala. Desde la línea de comandos: <code>bham --setup</code>.</li>
+          <li>Los instaladores proceden del sitio oficial y solo se ejecutan con la firma digital del fabricante. Los avisos de Windows se confirman en el PC que ejecuta BHAM.</li>
+          <li>Npcap gratuito se admite en un máximo de 5 PC y sus ventanas deben confirmarse a mano.</li>
+        </ul>
+
+        <h4>Dos MAC en la misma IP</h4>
+        <ul>
+          <li>BHAM lo señala y conserva los datos de cada tarjeta.</li>
+          <li>En Device Lens, la verificación de tarjetas interroga cada MAC y separa sus puertos y su nombre. Solo en la red local.</li>
+        </ul>
+
+        <h4>Modo de Integración Avanzada</h4>
+        <ul>
+          <li><strong>Ajustes › Seguridad</strong>: enumera los sitios web que pueden leer los datos y controlar BHAM desde el navegador de este PC, sin token. Está desactivado hasta que se activa.</li>
+          <li>Con <code>*</code> se admite cualquier sitio abierto: úsalo solo el tiempo necesario. Safe Mode sigue vigente.</li>
+        </ul>
+
+        <h4>Demo Mode y mapas</h4>
+        <ul>
+          <li>Demo Mode nunca usa la red ni los puertos serie.</li>
+          <li>Dos dispositivos con el mismo Slave ID en líneas distintas pueden tener mapas separados: añade <code>device_key</code> al JSON, por ejemplo <code>COM3-1</code>.</li>
         </ul>
       `
     }

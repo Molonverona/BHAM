@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # BHAM – Linux Universal One-Line Installer
-# Hosted on: https://www.bacshelp.com / https://github.com/BacsHelp/BHAM
+# Hosted on: https://www.bacshelp.com / https://github.com/Molonverona/BHAM
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/BacsHelp/BHAM/main/scripts/install.sh | sudo bash
-#   oppure:
-#   curl -fsSL https://bacshelp.com/bham/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/Molonverona/BHAM/main/scripts/install.sh | sudo bash
 # ==============================================================================
 
 set -e
 
-REPO="BacsHelp/BHAM"
+REPO="Molonverona/BHAM"
 INSTALL_DIR="/usr/local/bin"
 SYSTEMD_DIR="/etc/systemd/system"
 DESKTOP_DIR="/usr/share/applications"
@@ -129,5 +127,5 @@ echo "    sudo systemctl start bham"
 echo "    sudo systemctl enable bham"
 echo ""
 echo "  Dashboard Web: http://localhost:8765"
-echo "  Manuale Tecnico & Documentazione: https://www.bacshelp.com"
+echo "  Manuale Tecnico & Documentazione: https://github.com/Molonverona/BHAM/wiki"
 echo "=========================================================="

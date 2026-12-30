@@ -1,5 +1,5 @@
 # BHAM – REST & WebSocket API Reference
-**Version:** 1.1.0 (Stable Release)  
+**Version:** 1.6.1 (Stable Release)  
 **Base URL:** `http://<host>:8765/api/v1`  
 **WebSocket URL:** `ws://<host>:8765/api/v1/ws`  
 **Interactive Documentation:** [Swagger UI](http://localhost:8765/docs) | [ReDoc](http://localhost:8765/redoc)
@@ -32,6 +32,7 @@
 23. [Mobile QR Code LAN Access](#23-mobile-qr-code-lan-access)
 24. [KNX Group Monitor Endpoints](#24-knx-group-monitor-endpoints)
 25. [Commissioning Center](#25-commissioning-center)
+26. [System: Diagnostics, Components & Integrations](#26-system-diagnostics-components--integrations)
 
 ---
 
@@ -45,10 +46,11 @@ BHAM exposes a high-performance, asynchronous REST and WebSocket API built on **
 
 ### 🔒 LAN Token Security & Hardened CORS (v1.1.0)
 > **SECURITY ARCHITECTURE:** Starting in v1.1.0, BHAM implements zero-trust LAN token verification with seamless localhost bypass:
-> - **Localhost Exemption:** Requests originating from `127.0.0.1`, `::1`, and loopback require **no token**, preserving friction-free local execution.
+> - **Localhost Exemption:** Requests originating from `127.0.0.1`, `::1`, and loopback require **no token**. Since v1.6.1 this does not cover pages of other websites opened in the same browser (`Host` and `Origin` are checked, WebSocket included).
+> - **Advanced Integration Mode (v1.6.1):** sites listed by the operator may call the API from the browser of the BHAM PC without a token. Off by default; see [section 26](#26-system-diagnostics-components--integrations).
 > - **Remote LAN Clients:** Any connection originating from a remote IP (tablets, external laptops) must provide the secret token via HTTP header `X-BHAM-Token: <token>` or query parameter `?token=<token>`.
 > - **WebSocket Protection:** Non-loopback WebSocket handshakes are rejected with code `4401` if a valid token is not supplied in query parameters or headers.
-> - **Pairing QR Code:** The LAN QR Code generator automatically appends `?token=<token>` to detected LAN endpoints, enabling instant mobile pairing.
+> - **Pairing QR Code:** The LAN QR Code generator automatically appends `?token=<token>` to detected LAN endpoints, enabling instant mobile pairing. The QR endpoints themselves require authorisation from the LAN and are never served to integrated sites.
 > - **CORS Hardening:** Compliant origin policies with `allow_credentials=False` prevent cross-origin state leakage.
 
 ---
@@ -62,7 +64,11 @@ All REST endpoints consume and produce `application/json; charset=utf-8` unless 
 |---|---|---|
 | `200 OK` | Success | The request was processed successfully. |
 | `400 Bad Request` | Validation Error | Payload schema invalid or missing required parameters. |
+| `401 Unauthorized` | Token Missing | LAN client without a valid token, or a website not listed in Advanced Integration Mode. |
+| `403 Forbidden` | Not Allowed | Safe Mode is locked, or the operation is only allowed from the PC running BHAM. |
 | `404 Not Found` | Resource Missing | Specified session, file, or device instance does not exist. |
+| `409 Conflict` | Resource Busy | Serial port or socket already in use, or operation not available in Demo Mode. |
+| `422 Unprocessable Entity` | Invalid Value | A field is missing, malformed or out of range. |
 | `500 Internal Error` | Server Exception | An unhandled exception occurred during scan or hardware I/O. |
 
 ---
@@ -77,7 +83,7 @@ Returns the operational health of the BHAM daemon, software version, and count o
 {
   "status": "ok",
   "active_ws": 1,
-  "version": "0.9.0"
+  "version": "1.6.1"
 }
 ```
 
@@ -428,6 +434,15 @@ Launches asynchronous concurrent subnet scan with NetBIOS / DNS hostname discove
 
 ---
 
+### `POST /api/v1/scan/ip/cards`
+Two network cards answering for the same IP: queries each MAC separately, so that open ports and NetBIOS name are attributed to the right card. Results are stored in `mac_claims` of the host.
+
+**Request Body (`CardProbeRequest`):** `{"ip": "192.168.1.50"}` — **Response:** `ScanActionResponse`.
+
+Local subnet only (not across routers); needs Npcap on Windows or `CAP_NET_RAW` on Linux. Probed TCP ports: 502, 80, 443, 1911, 8080, 8443, 1883, plus those already known. `409` in Demo Mode.
+
+---
+
 ### `GET /api/v1/network/oui/{mac}`
 Performs instant $O(1)$ lookup in the IEEE OUI database for HVAC/PLC and BACS hardware manufacturers.
 
@@ -682,7 +697,10 @@ Performs analytical comparison between two sessions or between a stored baseline
 Correlates discovered Modbus registers with engineering tag descriptions, engineering units, and scaling factors:
 - `POST /api/v1/maps/import`: Bulk imports JSON mapping definitions (`MapsImportResponse`).
 - `GET /api/v1/maps/export`: Exports all loaded mapping points as a consolidated JSON.
-- `GET /api/v1/maps/{slave_id}`: Retrieves all defined points for a specific Modbus slave (`SlaveMapResponse`).
+- `GET /api/v1/maps/{slave_id}`: Retrieves all defined points for a specific Modbus slave (`SlaveMapResponse`). Optional `?device_key=COM3-1` selects the map of one line.
+- `DELETE /api/v1/maps`: Removes all loaded maps.
+
+Two devices with the same slave ID on different lines can have separate maps: add `"device_key": "COM3-1"` to the device in the imported JSON. A map without `device_key` applies to every device with that slave ID.
 
 ---
 
@@ -1015,7 +1033,9 @@ BHAM v0.8.0 introduces an integrated field test bench to read and override regis
 
 ## 16. Virtual Plant Simulator ("Demo / Offline Mode")
 
-BHAM v0.8.0 includes an emulated HVAC/BACS virtual plant engine that allows full offline testing, training, and client demos without physical RS485 or BACnet hardware.
+> Since v1.6.1 Demo Mode never touches the network or serial ports: every scan runs on the virtual plant and its session has `parameters.simulated = true`. Enabling it returns `409` while a scan or a trend is running. BBMD tables and MAC verification return `409` because they need a real network.
+
+BHAM includes an emulated HVAC/BACS virtual plant engine that allows full offline testing, training, and client demos without physical RS485 or BACnet hardware.
 
 ### Get Simulator Status
 - **Endpoint:** `GET /api/v1/demo/status`
@@ -1027,7 +1047,7 @@ BHAM v0.8.0 includes an emulated HVAC/BACS virtual plant engine that allows full
       "modbus_slaves": 3,
       "bacnet_devices": 2,
       "knx_devices": 2,
-      "arp_hosts": 3
+      "ip_hosts": 5
     }
   }
   ```
@@ -1077,6 +1097,10 @@ The Safe Mode Interlock prevents accidental writes and overrides on active facil
   }
   ```
 - **Response (`SafeModeStatusResponse`):** Returns updated status with `armed: true` and calculated `expires_at`.
+
+### Extend the Active Window
+- **Endpoint:** `POST /api/v1/safe-mode/extend`
+- **Request Body:** `{"extra_minutes": 15}` (1..240). `400` when Safe Mode is not unlocked.
 
 ### Disarm Safe Mode (Immediate Manual Lock)
 - **Endpoint:** `POST /api/v1/safe-mode/disarm`
@@ -1181,6 +1205,7 @@ Provides built-in and user-customizable Modbus register structures with point na
     "profile_id": "schneider_iem3150"
   }
   ```
+  Optional `device_key` (e.g. `"COM3-1"`) when the same slave ID exists on more than one line.
 - **Response:**
   ```json
   {
@@ -1411,3 +1436,25 @@ Limits: 64 points per recording, minimum interval 1 s.
 **Verdicts:** `passed`, `reserve` (only non-required checks failed), `failed`.
 
 **WebSocket events:** `trend_sample`, `trend_event` (`kind`: `high`, `low`, `comm_lost`, `clear`), `trend_finished`.
+
+---
+
+## 26. System: Diagnostics, Components & Integrations
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/system/diagnostics` | Requirements, drivers, firewall rule, listening port, frozen/portable flags |
+| `GET` | `/api/v1/system/resources` | Exclusive resources in use (serial ports, BACnet and KNX sockets) and by which operation |
+| `GET` | `/api/v1/system/companions` | External components: state, version, installation progress. `?updates=true` also looks for newer versions on the official sites |
+| `POST` | `/api/v1/system/companions/{id}/install` | Installs or repairs a component. **Only from the PC running BHAM** (`403` otherwise) |
+| `POST` | `/api/v1/system/companions/download` | Downloads the Npcap installer without running it (kept for compatibility) |
+| `GET` | `/api/v1/system/integrations` | Advanced Integration Mode settings |
+| `PUT` | `/api/v1/system/integrations` | Changes them. **Only from the PC running BHAM** (`403` otherwise) |
+
+**Component** (`CompanionStatus`): `ok` is `null` when the state cannot be determined; `job.state` is `idle`, `running`, `done` or `error`. Installers come from the official site and run only with a valid digital signature of the publisher.
+
+**Advanced Integration Mode**
+```json
+{ "enabled": true, "origins": ["https://portal.example.com"] }
+```
+`"*"` allows every website open in that browser. `422` for an invalid address or when enabled with an empty list. Listed sites are still subject to Safe Mode and cannot read the pairing QR code, install components or change this list.

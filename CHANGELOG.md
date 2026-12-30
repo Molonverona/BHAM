@@ -35,6 +35,9 @@ Riunisce in un'unica versione stabile la revisione completa della 1.5.0 e le nuo
 - Una prova di collaudo con porta occupata archiviava un verdetto negativo: ora risponde 409.
 - Testi letti dagli apparati interpretati come HTML, formule Excel o marcatori PDF.
 - Watch List: letture sovrapposte, prosecuzione a finestra chiusa, formato `float32`/`int16` ignorato, punti salvati non ricaricati.
+- **Installazione Linux con un comando**: `scripts/install.sh` scaricava da un repository inesistente e falliva sempre.
+- `LICENSE` conteneva marcatori di conflitto Git; il README la contraddiceva. BHAM è distribuito con licenza MIT.
+- Documentazione: porta corretta (8765) nel wiki, endpoint mancanti nel riferimento API, rimosse le istruzioni WinGet perché il pacchetto non è nel catalogo.
 - Report ed esportazioni con errore 401 da tablet e telefoni.
 - Session Diff: variazioni dei registri non viste; due bus con lo stesso ID ridotti a uno.
 - La scansione registri apriva la porta seriale vera anche in Demo Mode.

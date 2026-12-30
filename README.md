@@ -8,7 +8,13 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ## 🌟 Caratteristiche Principali
 
-- **🧰 Componenti esterni e verifica dei MAC (v1.6.1)**: `bham --setup` controlla e installa Npcap, driver USB-RS485 e regola del firewall; due schede sullo stesso IP vengono segnalate e interrogate separatamente.
+- **🆕 Novità della v1.6.1**:
+  - **Più MAC sullo stesso IP**: segnalazione immediata e dati separati per ogni scheda; dalla Device Lens si interroga ciascuna per attribuirle porte e nome
+  - **Componenti esterni**: `bham --setup` o Impostazioni › Diagnostica controllano, installano e riparano Npcap, driver USB-RS485, regola del firewall e Wireshark, eseguendo solo installer con firma digitale valida
+  - **Modalità Integrazione Avanzata**: elenco dei siti web che possono comandare BHAM dal browser del PC, spenta finché non la si attiva
+  - **Demo Mode isolata**: non usa mai la rete né le porte seriali
+  - **Mappe punti per linea**: due dispositivi con lo stesso Slave ID su linee diverse hanno mappe distinte
+  - **Prova su banco** in sola lettura con `scripts/prova_banco.py`
 - **✅ Centro Collaudo (v1.5.0)**:
   - **Diagnosi d'impianto**: 12 regole sui dati già raccolti (Device ID duplicati, conflitti IP, parametri RS485 incoerenti, punti in avaria, host non censiti, servizi in chiaro), con prove e azione consigliata
   - **Registratore Trend**: campionamento Modbus/BACnet nel demone e su disco, anche a browser chiuso, con soglie, eventi ed esportazione CSV
@@ -60,7 +66,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
   - Architettura ergonomica a 2 colonne: Sidebar canali e diagnostica a sinistra (360px) + Workspace centrale con Switcher Vista Tabella/Topologia + Dock Diagnostico Inferiore a scomparsa per Live Console e RS485 Inspector
   - Dual Mode (Dark Mode ad alto contrasto per locali tecnici / Light Mode per visibilità sotto luce solare diretta)
   - Color-coding ergonomico per protocollo (Ciano=Modbus, Viola=BACnet, Arancione=KNX, Smeraldo=ARP, Ambra=Diagnostics)
-  - Internazionalizzazione completa (Italiano, Inglese, Spagnolo, parità 100% fra le lingue) e Manuale Tecnico interattivo a bordo (F1, 27 capitoli)
+  - Internazionalizzazione completa (Italiano, Inglese, Spagnolo, parità 100% fra le lingue) e Manuale Tecnico interattivo a bordo (F1, 28 capitoli)
 - **📈 Live Watch List & Polling Registri (v1.0.0 Stable)**:
   - Monitoraggio continuo in tempo reale di registri Modbus (Holding/Input) a intervalli configurabili (500ms..5s)
   - Evidenziazione visiva reattiva dei delta con transizioni cromatiche e buzzer acustico hands-free (Web Audio API)
@@ -125,11 +131,29 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 - **Python**: `>= 3.12`
 - **OS**: Linux (Debian, Ubuntu, CentOS, Fedora, Arch) o Windows 10/11
-- **Privilegi**: L'ARP sniffing e l'accesso diretto alle porte seriali `/dev/ttyUSB*` richiedono permessi adeguati (utente nel gruppo `dialout` su Linux, o `sudo` / `cap_net_raw` per sniffing raw socket).
+- **Privilegi**: L'ARP sniffing e l'accesso diretto alle porte seriali `/dev/ttyUSB*` richiedono permessi adeguati (utente nel gruppo `dialout` su Linux, o `sudo` / `cap_net_raw` per sniffing raw socket). Su Windows l'ascolto ARP richiede **Npcap**; BHAM va avviato come Amministratore solo se Npcap è installato in modalità riservata agli amministratori.
 
 ---
 
 ## 🚀 Installazione & Avvio (Windows e Linux) – v1.6.1
+
+### Pacchetti pronti (senza Python)
+
+Si scaricano dalla pagina [Releases](https://github.com/Molonverona/BHAM/releases/latest), ognuno con il proprio `.sha256`:
+
+| Sistema | File |
+|---|---|
+| Windows 10/11 x64 | `bham-windows-x64-installer-v*.exe` (installer) oppure `bham-windows-x64-portable.zip` |
+| Debian / Ubuntu | `bham_*_amd64.deb`, da installare con `sudo apt install ./bham_*_amd64.deb` |
+| Altre distribuzioni Linux x86_64 | `bham-linux-x64.tar.gz` oppure lo script qui sotto |
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Molonverona/BHAM/main/scripts/install.sh | sudo bash
+```
+
+BHAM non è ancora nel catalogo WinGet: su Windows usare l'installer.
+
+### Da sorgente
 
 Un solo comando, identico su entrambi i sistemi. Il launcher `bham.py` legge `requirements.txt`,
 mostra l'elenco dei pacchetti mancanti, chiede conferma, crea il `.venv` isolato, installa tutto,
@@ -148,6 +172,8 @@ Opzioni utili del launcher:
 | `--no-browser` | Avvia il server senza aprire il browser (ideale su Raspberry Pi headless o via SSH) |
 | `--yes` / `-y` | Installa le dipendenze senza chiedere conferma interattiva |
 | `--check` | Verifica soltanto le dipendenze (exit code `0` = OK, `1` = mancanti) |
+| `--setup` | Installa o ripara librerie e componenti esterni (Npcap, driver, firewall), poi esce |
+| `--demo` | Avvia l'impianto virtuale |
 | `--no-reload` | Avvia senza auto-reload (consigliato in cantiere per massima stabilità) |
 
 ### 🌐 Accesso Remoto da Rete LAN (Raspberry Pi / Mini-PC di Campo)
@@ -182,7 +208,7 @@ Una volta avviato:
 - **Documentazione OpenAPI / Swagger UI**: [http://localhost:8765/docs](http://localhost:8765/docs)
 - **Documentazione ReDoc**: [http://localhost:8765/redoc](http://localhost:8765/redoc)
 - **Canale WebSocket Live Telemetry**: `ws://<IP-LAN>:8765/api/v1/ws`
-- **Riferimento Tecnico API Completo**: [API_REFERENCE.md](API_REFERENCE.md) (contratti Pydantic, tutti i 39 percorsi, payload JSON ed esempi cURL/Python)
+- **Riferimento Tecnico API Completo**: [API_REFERENCE.md](API_REFERENCE.md) (contratti Pydantic, payload JSON ed esempi cURL/Python)
 
 ---
 
@@ -205,12 +231,13 @@ Una volta avviato:
 
 ## 🗺️ Architettura API REST & Mappe BACS Help
 
-BHAM include un'architettura completa di oltre 39 endpoint REST e un canale WebSocket per l'automazione industriale. Consulta la guida completa [API_REFERENCE.md](API_REFERENCE.md).
+BHAM include circa 90 percorsi REST e un canale WebSocket per l'automazione industriale. Consulta la guida completa [API_REFERENCE.md](API_REFERENCE.md).
 
 Principali endpoint per le mappe BACS Help (`/api/v1/maps`):
 - `POST /api/v1/maps/import`: Riceve un JSON con punti e registri per uno o più slave ID.
 - `GET /api/v1/maps/export`: Scarica il file JSON consolidato di tutti gli slave registrati.
-- `GET /api/v1/maps/{slave_id}`: Ritorna l'elenco dei punti mappati per lo slave specificato.
+- `GET /api/v1/maps/{slave_id}?device_key=COM3-1`: punti dello slave; `device_key` distingue due linee con lo stesso ID.
+- `DELETE /api/v1/maps`: elimina tutte le mappe caricate.
 
 ---
 
@@ -238,6 +265,7 @@ A differenza del launcher da sorgente, il binario compilato espone i propri flag
 | Flag | Effetto |
 |------|---------|
 | `--check` | Verifica preflight **e** caricamento dei motori di protocollo, poi esce (`0` = sistema pronto) |
+| `--setup` | Installa o ripara i componenti esterni, poi esce (`--yes` accetta tutte le proposte) |
 | `--port 9000` | Porta di ascolto alternativa |
 | `--host 127.0.0.1` | Limita l'ascolto alla sola macchina locale |
 | `--version` | Stampa la versione e termina |
@@ -263,13 +291,13 @@ le regressioni di packaging invisibili ai test unitari.
 | Sintomo | Causa & soluzione |
 |---------|-------------------|
 | La finestra di `bham.exe` si apre e si chiude subito | Guasto delle versioni ≤ 1.1.0 (`Could not import module "main"`): **risolto in 1.2.0**, aggiornare all'ultima release |
-| La dashboard non si apre dal tablet, ma funziona sul PC | Windows Firewall blocca le connessioni in ingresso. Reinstallare selezionando l'opzione firewall, oppure eseguire come Amministratore:<br>`netsh advfirewall firewall add rule name="BHAM - BACS Help Auto Mapper" dir=in action=allow protocol=TCP localport=8765` |
+| La dashboard non si apre dal tablet, ma funziona sul PC | Windows Firewall blocca le connessioni in ingresso. `bham --setup` aggiunge la regola, oppure Impostazioni › Diagnostica › Componenti esterni |
 | Pagina bianca all'avvio | Pacchetto incompleto: `bham.exe --check` lo segnala esplicitamente |
 | Una funzione (es. ARP Sniffer) va in errore mentre il resto funziona | `bham.exe --check` elenca i motori: `[ASSENTE]` = pacchetto incompleto (reinstallare), `[LIMITATO]` = driver mancante su questa macchina |
 | "File in uso" durante l'aggiornamento | Risolto in 1.2.0: l'installer chiude l'istanza in esecuzione |
 | L'antivirus blocca il download | Risolto in 1.2.0 (UPX disattivato, risorsa di versione e publisher incorporata). Verificare l'hash `.sha256` pubblicato con la release |
-| Lo sniffer ARP/L2 non cattura pacchetti | Driver **Npcap** assente: la scheda *Diagnostica & Requisiti* offre il download guidato |
-| `winget install BacsHelp.BHAM` restituisce 404 | Manifest corretto in 1.2.0 (puntava a un asset di release inesistente) |
+| Lo sniffer ARP/L2 non cattura pacchetti | Driver **Npcap** assente: installarlo con `bham --setup` o da Impostazioni › Diagnostica › Componenti esterni |
+| `winget install BacsHelp.BHAM` non trova il pacchetto | Non è ancora nel catalogo WinGet: usare l'installer dalla pagina Releases |
 
 Dopo l'installazione è disponibile nel menu Start la voce **BHAM → Verifica installazione (diagnostica)**:
 esegue il controllo completo e mostra l'esito in una finestra che resta aperta, senza bisogno di
@@ -325,7 +353,7 @@ singola e multipla, scansione, Smart Register Scan, interlock Safe Mode, validit
 del PDF e riapertura dell'Excel prodotti, più un presidio sulle firme delle librerie.
 
 ```bash
-# Suite completa (211 test)
+# Suite completa (312 test); scrive solo in una cartella temporanea
 .venv/bin/python -m unittest discover -s tests -v
 
 # Solo i driver su librerie reali
@@ -339,6 +367,13 @@ del PDF e riapertura dell'Excel prodotti, più un presidio sulle firme delle lib
 del bus RS485 fisico (auto-baud, pause fra frame, terminazioni), identificazione
 dispositivo su seriale, discovery BACnet/IP su rete di impianto, cattura pacchetti con
 Npcap. Dettaglio dei rilievi in [AUDIT.md](AUDIT.md).
+
+Per provare un dispositivo reale in sola lettura, a BHAM chiuso:
+
+```bash
+python scripts/prova_banco.py --rtu COM3 --baud 19200 --parity E --slave 1 --registro 100 --atteso 215
+python scripts/prova_banco.py --bacnet 192.168.1.100 --device 1001 --oggetto analog-input:1
+```
 
 ---
 
@@ -355,6 +390,9 @@ BHAM/
 │   ├── commissioning_store.py # Archivio SQLite di trend e prove
 │   ├── plant_doctor.py   # Regole di diagnosi d'impianto
 │   ├── trend_recorder.py # Registratore trend nel demone
+│   ├── companions.py     # Installazione e riparazione dei componenti esterni
+│   ├── integrations.py   # Siti ammessi dalla Modalità Integrazione
+│   ├── origin.py         # Chi può comandare BHAM senza token
 │   ├── config.py         # Impostazioni e variabili d'ambiente
 │   ├── hw_discovery.py   # Rilevamento seriale RS485 e NIC di sistema
 │   ├── logger.py         # Logger asincrono e log per-sessione
@@ -369,7 +407,7 @@ BHAM/
 │   └── js/
 │       ├── app.js            # Controller UI, Motore Topologico SVG, WebSocket client, rendering tabelle
 │       ├── commissioning.js  # Interfaccia del Centro Collaudo
-│       ├── i18n.js           # Motore multilingua dinamico (IT, EN, ES - 202 chiavi)
+│       ├── i18n.js           # Motore multilingua dinamico (IT, EN, ES)
 │       └── manual-content.js # Contenuti manuale tecnico integrato (F1)
 ├── reports/              # Motori di reportistica
 │   ├── excel.py          # Generatore Excel multi-foglio (openpyxl)
@@ -381,11 +419,13 @@ BHAM/
 │   ├── bacnet.py         # Scanner BACnet/IP con Who-Is, BAC0..BACF e Object Explorer
 │   ├── ip_sniffer.py     # Sniffer ARP/IP (scapy)
 │   ├── knx.py            # Scanner UDP KNXnet/IP multicast/broadcast
+│   ├── mac_probe.py      # Verifica delle schede che condividono un IP
 │   ├── modbus.py         # Scanner Modbus RTU/TCP + FC43 + Smart Register Scan (pymodbus)
 │   └── serial_sniffer.py # Sniffer passivo RS485 Zero-TX, Modbus/BACnet MS-TP & Bus Health
 ├── scripts/              # Script di automazione, installazione e packaging
 │   ├── bump_version.py   # Aggiornamento automatico versione SemVer
 │   ├── install.sh        # Installer Linux universale one-line (curl | bash)
+│   ├── prova_banco.py    # Prova in sola lettura su dispositivi reali
 │   ├── package_deb.sh    # Compilatore pacchetto Debian/Ubuntu .deb
 │   └── release.sh        # Script rilascio 1-comando locale
 ├── winget/               # Manifesti ufficiali Microsoft WinGet
@@ -394,12 +434,15 @@ BHAM/
 │   └── BacsHelp.BHAM.locale.en-US.yaml
 ├── sessions/             # Storage sessioni JSON e log storici
 ├── tests/                # Test suite automatizzata
-│   └── test_bham.py      # Test unitari e di integrazione (58 test completi)
+│   └── test_*.py         # 312 test in otto moduli
 ├── .github/workflows/    # Automazioni GitHub Actions
 │   ├── ci.yml            # Test suite automatica su Linux e Windows
-│   └── release.yml       # Build stand-alone, pacchetti .deb e auto-submit WinGet
+│   └── release.yml       # Build stand-alone, pacchetti .deb e release GitHub
 ├── GUIDA_PUBBLICAZIONE_DISTRIBUZIONE.md # Manuale unico operativo di pubblicazione
 ├── MANUALE_UTENTE.md     # Manuale d'uso completo per consultazione offline
+├── API_REFERENCE.md      # Riferimento REST e WebSocket
+├── AUDIT.md              # Rilievi, correzioni e limiti noti
+├── PERMESSI.md           # Permessi hardware per sistema operativo
 ├── LICENSE               # Licenza Open Source MIT
 ├── bham.spec             # Specifica packaging PyInstaller standalone
 ├── DEVLOG.md             # Registro cronologico delle sessioni di sviluppo
@@ -412,4 +455,6 @@ BHAM/
 
 ## 📜 Licenza
 
-Progetto interno confidenziale – BACS Help Auto Mapper (BHAM).
+Distribuito con licenza [MIT](LICENSE).
+
+Guide in inglese: [wiki del progetto](https://github.com/Molonverona/BHAM/wiki).

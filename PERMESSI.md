@@ -60,9 +60,9 @@ sudo ./start.sh
 
 ### Requisiti
 - **Porte seriali (COM)**: Funzionano automaticamente
-- **ARP Sniffer**: Richiede **Administrator**
+- **ARP Sniffer**: richiede **Npcap** (`bham --setup` lo installa). **Amministratore** serve solo se Npcap è installato in modalità riservata agli amministratori
 
-### Esecuzione come Amministratore
+### Esecuzione come Amministratore (solo se necessaria)
 
 1. Tasto **destro** su `start.cmd` → **"Esegui come amministratore"**
    
@@ -80,8 +80,8 @@ sudo ./start.sh
 
 ### Note
 - Le porte **COM seriali** funzionano senza elevazione
-- L'**ARP sniffer** (Scapy) richiede Administrator per sniffing raw
-- Se non sei admin: eseguibile ARP sniffer disabilitato, serial/Modbus normali
+- Lo stato è in **Impostazioni › Diagnostica › Componenti esterni**
+- Senza Npcap l'ARP sniffer è disabilitato; seriale e Modbus funzionano normalmente
 
 ---
 
@@ -125,7 +125,7 @@ Opzioni per avviare BHAM:
 |----|---------|------|
 | **Linux** | `sudo ./scripts/setup_permissions.sh` then `./start.sh` | Setup una volta, poi no sudo |
 | **Linux** (temp) | `sudo ./start.sh` | Veloce, ma rischioso (root) |
-| **Windows** | Esegui come Amministratore | Tasto destro → "Esegui come admin" |
+| **Windows** | `bham --setup` | Installa Npcap, driver e regola del firewall |
 | **macOS** | `sudo python3 main.py` | ARP richiede sudo |
 
 ---
@@ -166,4 +166,4 @@ getcap .venv/bin/python3
 
 - **`setcap`** è preferibile a **`sudo`** (capability è granulare, root permette tutto)
 - **Gruppo `dialout`**: accesso a tutte le porte seriali (qualsiasi USB) – rischio se utenti non fidati
-- **BHAM su `0.0.0.0`**: accessibile da qualsiasi IP sulla rete (no auth) – bind su `127.0.0.1` se sensibile
+- **BHAM su `0.0.0.0`**: accessibile dalla rete locale solo con il token (contenuto nel QR code) – bind su `127.0.0.1` se non serve l'accesso remoto

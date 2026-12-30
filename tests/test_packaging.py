@@ -403,6 +403,8 @@ class TestVersionSynchronisation(unittest.TestCase):
             ("winget/BacsHelp.BHAM.yaml", f"PackageVersion: {self.version}"),
             ("winget/BacsHelp.BHAM.installer.yaml", f"PackageVersion: {self.version}"),
             ("winget/BacsHelp.BHAM.locale.en-US.yaml", f"PackageVersion: {self.version}"),
+            ("README.md", f"(Windows e Linux) – v{self.version}"),
+            ("API_REFERENCE.md", f"**Version:** {self.version}"),
             ("frontend/index.html", f"BACS Help Auto Mapper v{self.version}"),
             ("frontend/index.html", f"?v={self.version}"),
             ("MANUALE_UTENTE.md", f"Guida Operativa di Campo (v{self.version})"),
@@ -427,6 +429,13 @@ class TestVersionSynchronisation(unittest.TestCase):
                        "installer", "bham.iss"):
             with self.subTest(target=target):
                 self.assertIn(target, bump)
+
+
+class TestLinuxInstaller(unittest.TestCase):
+    def test_downloads_from_the_real_repository(self):
+        script = _read("scripts/install.sh")
+        self.assertIn('REPO="Molonverona/BHAM"', script)
+        self.assertNotIn("BacsHelp/BHAM", script)
 
 
 class TestWingetManifest(unittest.TestCase):

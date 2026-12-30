@@ -138,6 +138,7 @@ Nei collaudi su impianti in marcia con controllori PLC Master attivi (Carel, Sie
 
 ## 7. Sniffer ARP Passivo L2
 - Ricognizione non intrusiva basata su Scapy.
+- Su Windows richiede **Npcap** (capitolo 28.1).
 - Cattura pacchetti ARP broadcast senza generare frame di interrogazione attivi (invisibile agli IDS).
 - Risoluzione OUI del costruttore MAC address (Siemens, Johnson Controls, WAGO, Schneider Electric, Phoenix Contact, Moxa, Raspberry Pi).
 
@@ -156,6 +157,7 @@ BHAM supporta l'importazione ed esportazione di mappe punti in formato JSON comp
   "description": "Sonda mandata UTA-01"
 }
 ```
+Se lo stesso Slave ID è presente su più linee si può aggiungere `"device_key": "COM3-1"` (capitolo 28.5).
 
 ---
 
@@ -220,6 +222,13 @@ La suite BHAM include un set completo di API RESTful e un canale WebSocket per l
 | `POST` | `/api/v1/maps/import` | Mappe | Importazione mappe punti/registri compatibili BACS Help |
 | `GET` | `/api/v1/maps/export` | Mappe | Esportazione consolidata delle mappe registri caricate |
 | `GET` | `/api/v1/maps/{slave_id}` | Mappe | Ritorna l'elenco dei punti mappati per lo slave specificato |
+| `DELETE` | `/api/v1/maps` | Mappe | Eliminazione di tutte le mappe caricate |
+| `POST` | `/api/v1/scan/ip/cards` | Scansioni | Interroga ogni MAC che risponde per un IP |
+| `GET` | `/api/v1/system/diagnostics` | Sistema | Requisiti, driver, firewall e porta in uso |
+| `GET` | `/api/v1/system/resources` | Sistema | Porte e socket occupati e da quale operazione |
+| `GET` | `/api/v1/system/companions` | Sistema | Stato dei componenti esterni |
+| `POST` | `/api/v1/system/companions/{id}/install` | Sistema | Installa o ripara un componente (solo dal PC locale) |
+| `GET/PUT` | `/api/v1/system/integrations` | Sistema | Siti ammessi dalla Modalità Integrazione (modifica solo dal PC locale) |
 | `GET` | `/api/v1/report/pdf` | Report | Generazione e download verbale collaudo in PDF vettoriale |
 | `GET` | `/api/v1/report/excel` | Report | Generazione e download cartella as-built in formato Excel a 10 fogli |
 | `WS` | `/api/v1/ws` | Live Stream | Telemetria real-time (progressi scan, dispositivi, bus health, log) |
@@ -440,14 +449,14 @@ BHAM rileva dinamicamente il contesto di esecuzione:
 
 ### 19.2 Installer Windows Inno Setup (`installer/bham.iss`)
 - Script di compilazione per Inno Setup 6:
-  - Genera l'installer x64 `bham-setup-1.0.0.exe`.
+  - Genera l'installer x64 `bham-windows-x64-installer-v*.exe`.
   - Icona applicativa dedicata, creazione collegamenti nel Menu Start e sul Desktop.
   - Registrazione pulita nel Pannello di Controllo / App di Windows per una disinstallazione sicura senza file residui.
 
 ### 19.3 Integrazione Firma Digitale SignPath (Code Signing Windows)
 Per prevenire gli avvisi bloccanti di Microsoft SmartScreen o falsi positivi degli antivirus sui laptop aziendali:
 - La pipeline di CI/CD (`.github/workflows/release.yml`) integra l'azione ufficiale `SignPath/github-action-submit-signing-request@v2`.
-- Sia l'eseguibile compilato `bham.exe` sia l'installer Inno Setup `bham-setup-1.0.0.exe` vengono sottomessi a SignPath per la firma crittografica con certificato attendibile prima della pubblicazione nella GitHub Release.
+- Sia l'eseguibile compilato `bham.exe` sia l'installer Inno Setup `bham-windows-x64-installer-v*.exe` vengono sottomessi a SignPath per la firma crittografica con certificato attendibile prima della pubblicazione nella GitHub Release.
 
 ### 19.4 Firma Digitale Autonoma su Linux (GPG & dpkg-sig)
 Mentre per Windows la firma è automatizzata con SignPath, per i pacchetti e rilasci Linux la firma crittografica viene gestita in piena autonomia tramite chiave GPG locale:
@@ -537,8 +546,8 @@ Nella versione 1.1.0, BHAM introduce un potente sniffer passivo per bus KNX:
 - **Tipi 64-bit:** Supporto per contatori energetici e grandezze a doppia precisione `float64_be` (IEEE 754 double a 4 registri) e `int64`.
 
 ### 23.4 Sicurezza LAN Token & Hardening CORS
-- **Protezione Accesso Remoto:** Per prevenire accessi non autorizzati o comandi indesiderati da altri host sulla rete LAN, tutte le chiamate REST (tranne `/health` e il pairing QR) e le connessioni WebSocket provenienti da IP non-loopback richiedono un token crittografico (`X-BHAM-Token` o query param `?token=`).
-- **Trasparenza su Localhost:** Le connessioni locali (`127.0.0.1`, `::1`, loopback) rimangono prive di autenticazione per garantire la massima agilità di collaudo in cantiere.
+- **Protezione Accesso Remoto:** Per prevenire accessi non autorizzati o comandi indesiderati da altri host sulla rete LAN, tutte le chiamate REST (tranne `/health`) e le connessioni WebSocket provenienti da IP non-loopback richiedono un token crittografico (`X-BHAM-Token` o query param `?token=`).
+- **Trasparenza su Localhost:** Le connessioni locali (`127.0.0.1`, `::1`, loopback) rimangono prive di autenticazione. Dalla 1.6.1 l'esenzione non vale per le pagine di altri siti aperte nello stesso browser, salvo quelle elencate nella Modalità Integrazione Avanzata (capitolo 28.3).
 - **Accoppiamento Automatico Tablet:** Il generatore di codici QR inietta automaticamente il token valido negli URL LAN rilevati, permettendo al tablet del collaudatore di autenticarsi istantaneamente al semplice inquadramento del QR code.
 - **Hardening CORS:** Policy CORS ristretta e conforme alle specifiche di sicurezza OWASP.
 
@@ -570,6 +579,7 @@ Fino alla v1.1.0 il binario accettava e ignorava qualunque argomento.
 
 | Flag | Effetto |
 | --- | --- |
+| `--setup` | Installa o ripara i componenti esterni, poi esce |
 | `--port 9000` | Porta di ascolto alternativa |
 | `--host 127.0.0.1` | Limita l'ascolto alla sola macchina locale |
 | `--check` | Verifica preflight **e** caricamento dei motori di protocollo, poi esce (codice 0 = sistema pronto) |
@@ -604,11 +614,7 @@ La distinzione è importante: segnalare "pacchetto incompleto" quando manca solt
 
 - **Causa più frequente del QR code che non si apre dal telefono:** Windows Firewall blocca le connessioni in ingresso e BHAM resta raggiungibile solo dal PC locale, pur risultando avviato correttamente.
 - **Soluzione guidata:** l'installer propone (come opzione selezionabile) la creazione della regola in ingresso sulla porta **8765/TCP**, limitata ai profili di rete **privata** e **dominio** — mai alle reti pubbliche — e la rimuove alla disinstallazione.
-- **Controllo in tempo reale:** la scheda *Diagnostica & Requisiti* rileva l'assenza della regola (`windows_firewall_rule`) e riporta il comando corretto da eseguire come Amministratore:
-
-```bat
-netsh advfirewall firewall add rule name="BHAM - BACS Help Auto Mapper" dir=in action=allow protocol=TCP localport=8765
-```
+- **Controllo in tempo reale:** la scheda *Diagnostica & Requisiti* rileva l'assenza della regola e la aggiunge con un pulsante. Da riga di comando: `bham --setup`.
 
 ### 24.5 Altre correzioni di installazione
 
@@ -716,7 +722,7 @@ La correzione sceglie il tipo di dato dal **function code** richiesto, che è l'
 - **Presidio sulle firme:** se una libreria rinomina un parametro, la cosa viene intercettata dalla verifica automatica invece che in cantiere.
 
 ```bash
-# Suite completa (211 test)
+# Suite completa (312 test)
 .venv/bin/python -m unittest discover -s tests -v
 
 # Solo i driver su librerie reali
@@ -782,9 +788,51 @@ Lettura, forzatura e rilascio dei punti BACnet reali ora funzionano: nelle versi
 
 ---
 
-## Componenti esterni, integrazione e verifica dei MAC
+## 28. Componenti Esterni, Integrazione & Verifica dei MAC (v1.6.1)
 
-- **Componenti esterni**: Impostazioni › Diagnostica mostra che cosa manca (Npcap, driver USB-RS485, regola del firewall) con il pulsante per installarlo. Da riga di comando: `bham --setup`. Le richieste di Windows si confermano sul PC che esegue BHAM. Npcap gratuito è ammesso su un massimo di 5 PC.
-- **Modalità Integrazione Avanzata**: Impostazioni › Sicurezza. Elenca i siti che possono leggere i dati e comandare BHAM dal browser di questo PC. Con `*` lo può fare qualunque sito aperto: usarlo solo per il tempo necessario.
-- **Due MAC sullo stesso IP**: BHAM li segnala. In Device Lens, «Verifica quali schede rispondono» interroga ogni scheda e ne separa porte e nome.
-- **Demo Mode**: non usa mai la rete né le porte seriali.
+### 28.1 Componenti esterni
+
+**Impostazioni › Diagnostica & Requisiti › Componenti esterni** mostra che cosa c'è, che cosa manca e il pulsante per installarlo. Da riga di comando: `bham --setup` (da sorgente `python bham.py --setup`).
+
+| Componente | A cosa serve |
+|---|---|
+| Librerie di BHAM | Protocolli e verbali |
+| Npcap | Ascolto ARP e verifica dei MAC in conflitto |
+| Regola del firewall | Accesso da tablet e telefoni sulla porta 8765, solo dalla rete locale |
+| Driver USB-RS485 | Convertitori seriali |
+| Wireshark (facoltativo) | Analisi delle catture |
+
+- Gli installer arrivano dal sito ufficiale e partono solo se la firma digitale è del produttore.
+- Le richieste di Windows si confermano sul PC che esegue BHAM; da tablet e telefoni non si può installare nulla.
+- **Npcap gratuito** è ammesso su un massimo di 5 PC e non consente l'installazione silenziosa: le sue finestre vanno confermate a mano.
+- Con Npcap installato normalmente l'ascolto ARP funziona senza avviare BHAM come Amministratore.
+
+### 28.2 Due MAC sullo stesso IP
+
+Se per un IP rispondono schede diverse, BHAM lo segnala subito e conserva i dati di ognuna: produttore, nome, porte, orari. La diagnosi distingue due schede attive insieme (critico) da due viste in momenti diversi (avviso: può essere una sostituzione).
+
+In **Device Lens**, «Verifica quali schede rispondono» interroga ogni MAC separatamente e attribuisce porte e nome alla scheda giusta. Funziona solo sulla rete locale, non attraverso i router, e prova le porte più comuni.
+
+### 28.3 Modalità Integrazione Avanzata
+
+**Impostazioni › Sicurezza & Safe Mode.** Elenca i siti web che possono leggere i dati e comandare BHAM dal browser del PC che lo esegue, senza token.
+
+- È spenta finché non la si attiva. Un portale che prima comandava BHAM senza token va aggiunto all'elenco.
+- Con `*` è ammesso **qualunque** sito aperto nel browser: usarlo solo per il tempo necessario.
+- Safe Mode resta valido. Un sito ammesso non può leggere il QR code con il token, installare componenti o modificare l'elenco.
+
+### 28.4 Demo Mode
+
+In Demo Mode scansioni e strumenti lavorano solo sull'impianto virtuale: nessun accesso alla rete né alle porte seriali. Non si attiva con una scansione o un trend in corso; gli strumenti che richiedono la rete vera (tabelle BBMD, verifica dei MAC) rispondono che non sono disponibili.
+
+### 28.5 Mappe punti per linea
+
+Due dispositivi con lo stesso Slave ID su linee diverse possono avere mappe distinte: nel JSON si aggiunge `device_key`, per esempio `"COM3-1"`. Una mappa senza `device_key` vale per tutti i dispositivi con quello Slave ID.
+
+### 28.6 Prova su banco
+
+`scripts/prova_banco.py` legge più volte un punto di un dispositivo reale e ne verifica errori, latenza e valore atteso. Interroga solo il dispositivo indicato e non scrive mai. Va usato a BHAM chiuso:
+
+```bash
+python scripts/prova_banco.py --rtu COM3 --baud 19200 --parity E --slave 1 --registro 100 --atteso 215
+```
