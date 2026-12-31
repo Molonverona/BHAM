@@ -3,6 +3,10 @@
 > Registro cronologico delle sessioni di sviluppo.
 > File: `/home/giuliano/Documenti/BHAM/DEVLOG.md`
 
+## Sessione 37 – 2026-12-31 – VERSIONE 1.6.2 (CORREZIONI)
+- Firma digitale verificabile anche da PowerShell 7; due MAC visti nello stesso istante sono un conflitto critico.
+- Release: richiesta SignPath corretta, pubblicazione vincolata ai controlli, `.sha256` del `.deb` utilizzabile.
+
 ## Sessione 36 – 2026-12-30 – VERSIONE 1.6.1 (REVISIONE, COMPONENTI ESTERNI, DEMO ISOLATA)
 - **Revisione della 1.5.0**: difetti confermati sul codice e corretti, ognuno con un test in `tests/test_revisione_15.py`.
 - **Nuovi moduli**: `core/companions.py`, `core/integrations.py`, `core/origin.py`, `scanners/mac_probe.py`, `scripts/prova_banco.py`.

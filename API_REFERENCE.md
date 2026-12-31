@@ -1,5 +1,5 @@
 # BHAM – REST & WebSocket API Reference
-**Version:** 1.6.1 (Stable Release)  
+**Version:** 1.6.2 (Stable Release)  
 **Base URL:** `http://<host>:8765/api/v1`  
 **WebSocket URL:** `ws://<host>:8765/api/v1/ws`  
 **Interactive Documentation:** [Swagger UI](http://localhost:8765/docs) | [ReDoc](http://localhost:8765/redoc)
@@ -83,7 +83,7 @@ Returns the operational health of the BHAM daemon, software version, and count o
 {
   "status": "ok",
   "active_ws": 1,
-  "version": "1.6.1"
+  "version": "1.6.2"
 }
 ```
 

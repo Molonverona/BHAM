@@ -135,7 +135,7 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
 
 ---
 
-## 🚀 Installazione & Avvio (Windows e Linux) – v1.6.1
+## 🚀 Installazione & Avvio (Windows e Linux) – v1.6.2
 
 ### Pacchetti pronti (senza Python)
 

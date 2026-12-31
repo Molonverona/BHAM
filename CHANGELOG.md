@@ -3,6 +3,19 @@
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/1.1.0/), versioni [SemVer](https://semver.org/lang/it/).
 Le note della sezione corrispondente alla versione vengono pubblicate automaticamente nella GitHub Release.
 
+## [1.6.2] – 2026-12-31
+
+Correzioni alla 1.6.1.
+
+### Risolto
+- **Installazione dei componenti esterni** bloccata se BHAM era avviato da PowerShell 7: la verifica della firma digitale non riusciva. Nessun file non verificato veniva avviato.
+- **Conflitto IP segnalato come semplice avviso** quando le due schede rispondevano nello stesso istante: ora è critico.
+- Il file `.sha256` del pacchetto `.deb` conteneva un percorso del server di compilazione e `sha256sum -c` falliva.
+
+### Rilascio
+- La richiesta di firma a SignPath falliva sempre per un parametro mancante. Ora riguarda `bham.exe`, prima della creazione di portable e installer. Se la firma non viene concessa, i pacchetti escono senza firma con un avviso nel log.
+- Una release si pubblica solo se tutti i controlli sono superati.
+
 ## [1.6.1] – 2026-12-30
 
 Riunisce in un'unica versione stabile la revisione completa della 1.5.0 e le nuove funzioni: verifica delle schede in conflitto, installazione dei componenti esterni, Modalità Integrazione Avanzata e Demo Mode isolata. Non è mai esistita una 1.6.0 pubblica. Le prove su RS485, BACnet e KNX reali restano da fare: dettagli in `AUDIT.md`.

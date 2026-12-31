@@ -1,5 +1,5 @@
 # BHAM – BACS Help Auto Mapper
-## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.6.1)
+## Manuale Tecnico di Collaudo & Guida Operativa di Campo (v1.6.2)
 
 ---
 
@@ -456,7 +456,7 @@ BHAM rileva dinamicamente il contesto di esecuzione:
 ### 19.3 Integrazione Firma Digitale SignPath (Code Signing Windows)
 Per prevenire gli avvisi bloccanti di Microsoft SmartScreen o falsi positivi degli antivirus sui laptop aziendali:
 - La pipeline di CI/CD (`.github/workflows/release.yml`) integra l'azione ufficiale `SignPath/github-action-submit-signing-request@v2`.
-- Sia l'eseguibile compilato `bham.exe` sia l'installer Inno Setup `bham-windows-x64-installer-v*.exe` vengono sottomessi a SignPath per la firma crittografica con certificato attendibile prima della pubblicazione nella GitHub Release.
+- `bham.exe` viene sottomesso a SignPath prima di creare portable e installer. Se la firma non viene concessa, la release esce comunque senza firma: per verificarla, Proprietà del file › Firme digitali. L'integrità si controlla sempre con il file `.sha256`.
 
 ### 19.4 Firma Digitale Autonoma su Linux (GPG & dpkg-sig)
 Mentre per Windows la firma è automatizzata con SignPath, per i pacchetti e rilasci Linux la firma crittografica viene gestita in piena autonomia tramite chiave GPG locale:

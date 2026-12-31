@@ -154,7 +154,7 @@ git push origin vX.Y.Z
 - Compila gli eseguibili standalone (nessun bisogno di Python per l'utente finale).
 - Crea la **Release vX.Y.Z** pubblica con allegati:
   - `bham-windows-x64-portable.zip` (archivio portatile `bham.exe` con `portable.flag`) + `.sha256`
-  - `bham-windows-x64-installer-vX.Y.Z.exe` (installer Inno Setup con firma SignPath) + `.sha256`
+  - `bham-windows-x64-installer-vX.Y.Z.exe` (installer Inno Setup) + `.sha256`
   - `bham-linux-x64.tar.gz` (binario Linux x86_64) + `.sha256`
   - `bham_X.Y.Z_amd64.deb` (pacchetto Debian/Ubuntu con servizio di sistema) + `.sha256`
   - `scripts/install.sh` (installer one-line per Linux)

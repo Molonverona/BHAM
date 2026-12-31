@@ -6,7 +6,7 @@
 
 set -e
 
-VERSION="${1:-1.6.1}"
+VERSION="${1:-1.6.2}"
 ARCH="amd64"
 PKG_NAME="bham_${VERSION}_${ARCH}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -106,5 +106,5 @@ echo "🔨 Compilazione archivio .deb con dpkg-deb..."
 dpkg-deb --build --root-owner-group "$BUILD_DIR" "${ROOT_DIR}/${PKG_NAME}.deb"
 
 echo "✅ Pacchetto generato con successo: ${ROOT_DIR}/${PKG_NAME}.deb"
-sha256sum "${ROOT_DIR}/${PKG_NAME}.deb" > "${ROOT_DIR}/${PKG_NAME}.deb.sha256"
+(cd "$ROOT_DIR" && sha256sum "${PKG_NAME}.deb" > "${PKG_NAME}.deb.sha256")
 rm -rf "${ROOT_DIR}/build_deb"

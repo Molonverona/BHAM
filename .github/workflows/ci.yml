@@ -9,6 +9,8 @@ on:
     branches: [ "main", "master" ]
   # Permette di lanciare la suite a richiesta su qualunque ramo.
   workflow_dispatch:
+  # La release richiama questi stessi controlli prima di pubblicare.
+  workflow_call:
 
 jobs:
   test:

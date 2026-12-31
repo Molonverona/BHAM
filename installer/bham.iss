@@ -2,7 +2,7 @@
 ; Builds professional Windows setup executable
 
 #define MyAppName "BHAM - BACS Help Auto Mapper"
-#define MyAppVersion "1.6.1"
+#define MyAppVersion "1.6.2"
 #define MyAppPublisher "BACS Help"
 #define MyAppURL "https://github.com/Molonverona/BHAM"
 #define MyAppExeName "bham.exe"
