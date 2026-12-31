@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -723,6 +724,7 @@ class TestTwoCardsOneIP(IsolatedCase):
 
     def test_replaced_card_is_reported_but_not_as_certain_conflict(self):
         state.record_arp("192.0.2.5", self.A)
+        time.sleep(0.05)  # oltre la risoluzione dell'orologio di Windows
         state.record_arp("192.0.2.5", self.B)
         self.assertEqual(self.finding()["severity"], "warning")
 

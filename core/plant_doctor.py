@@ -79,8 +79,8 @@ def _duplicate_ips(st: AppState, _: CommissioningStore) -> Iterator[Finding]:
     for ip, macs in st.address_conflicts()["ip_macs"].items():
         host = st.ip_hosts.get(ip)
         claims = sorted(host.mac_claims, key=lambda c: c.first_seen) if host else []
-        # Il primo si è rifatto vivo dopo il secondo: sono accesi insieme.
-        together = any(a.last_seen > b.first_seen for a, b in zip(claims, claims[1:]))
+        # Il primo si è rifatto vivo dopo il secondo, o nello stesso istante: sono accesi insieme.
+        together = any(a.last_seen >= b.first_seen for a, b in zip(claims, claims[1:]))
         if len(claims) < 2 or together:  # sessioni salvate prima della 1.5: solo l'elenco dei MAC
             severity, title = "critical", f"Conflitto IP su {ip}"
             reading = "Il traffico finisce ora all'uno ora all'altro." if together else ""

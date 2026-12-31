@@ -66,10 +66,11 @@ class Component:
 
 def _powershell(script: str, *args: str, timeout: float = 60) -> str:
     """Gli argomenti passano dall'ambiente: nessun testo finisce nello script."""
-    env = {**os.environ, **{f"BHAM_ARG{i}": a for i, a in enumerate(args)}}
-    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     # Il PSModulePath di PowerShell 7 impedisce alla 5.1 di caricare i suoi moduli.
-    env.pop("PSModulePath", None)
+    # Su Windows os.environ ha i nomi in maiuscolo.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env.update({f"BHAM_ARG{i}": a for i, a in enumerate(args)})
+    exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     res = subprocess.run(
         [str(exe), "-NoProfile", "-NonInteractive", "-Command",
          "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + script],

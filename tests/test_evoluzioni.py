@@ -208,6 +208,15 @@ class TestCompanions(unittest.TestCase):
         system = Path(_os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         self.assertEqual(companions.signer_of(system), "Microsoft Corporation")
 
+    def test_powershell_7_environment_is_not_inherited(self):
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.dict(_os.environ, {"PSModulePath": "C:/pwsh7"}), \
+             mock.patch.object(companions.subprocess, "run", return_value=done) as run:
+            companions._powershell("x", "valore")
+        env = run.call_args.kwargs["env"]
+        self.assertNotIn("PSMODULEPATH", {k.upper() for k in env})
+        self.assertEqual(env["BHAM_ARG0"], "valore")
+
     def component(self, checks, install=lambda: None):
         results = iter(checks)
         return companions.Component("finto", "Finto", "prova", True, "Installa", False,
