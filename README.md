@@ -441,6 +441,7 @@ BHAM/
 ├── GUIDA_PUBBLICAZIONE_DISTRIBUZIONE.md # Manuale unico operativo di pubblicazione
 ├── MANUALE_UTENTE.md     # Manuale d'uso completo per consultazione offline
 ├── API_REFERENCE.md      # Riferimento REST e WebSocket
+├── CODE_SIGNING.md       # Code signing policy, privacy e disinstallazione
 ├── AUDIT.md              # Rilievi, correzioni e limiti noti
 ├── PERMESSI.md           # Permessi hardware per sistema operativo
 ├── LICENSE               # Licenza Open Source MIT
@@ -450,6 +451,16 @@ BHAM/
 ├── requirements.txt      # Dipendenze pinnate
 └── main.py               # Entrypoint applicativo FastAPI
 ```
+
+---
+
+## 🔏 Code signing policy
+
+La firma dei pacchetti Windows è stata richiesta a SignPath Foundation e **non è ancora attiva**: Windows può mostrare l'avviso «autore sconosciuto». Nel frattempo i download si verificano con i file `.sha256` della release.
+
+- Responsabile di codice, revisioni e approvazione delle firme: [Molonverona](https://github.com/Molonverona)
+- **Privacy**: nessuna telemetria. BHAM non trasferisce informazioni ad altri sistemi se non su richiesta di chi lo installa o lo usa.
+- Dettagli, contatti di rete e disinstallazione: [CODE_SIGNING.md](CODE_SIGNING.md) (in inglese)
 
 ---
 

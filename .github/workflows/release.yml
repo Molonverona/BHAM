@@ -260,6 +260,7 @@ jobs:
           if [ ! -s release_notes.md ]; then
             echo "Release v${VER}" > release_notes.md
           fi
+          printf '\n---\n[Code signing policy](https://github.com/%s/blob/main/CODE_SIGNING.md)\n' "$GITHUB_REPOSITORY" >> release_notes.md
           cat release_notes.md
 
       - name: Build source/launcher bundle
