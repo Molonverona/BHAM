@@ -431,7 +431,7 @@ Dal modale Registro Manovre è possibile scaricare l'intero giornale in formato 
 
 ---
 
-## 19. Distribuzione Standalone (Portable vs Installer) & Firma Digitale SignPath
+## 19. Distribuzione Standalone (Portable vs Installer) & Verifica dei Pacchetti
 Per soddisfare le esigenze sia dei tecnici che utilizzano chiavette USB di collaudo (senza diritti di amministratore sui PC di cantiere), sia delle aziende che richiedono installazioni gestite con MSI/Setup certificato, BHAM offre un'architettura di distribuzione duale.
 
 ### 19.1 Architettura Percorsi Dinamici (`core/paths.py`)
@@ -453,13 +453,13 @@ BHAM rileva dinamicamente il contesto di esecuzione:
   - Icona applicativa dedicata, creazione collegamenti nel Menu Start e sul Desktop.
   - Registrazione pulita nel Pannello di Controllo / App di Windows per una disinstallazione sicura senza file residui.
 
-### 19.3 Integrazione Firma Digitale SignPath (Code Signing Windows)
-Per prevenire gli avvisi bloccanti di Microsoft SmartScreen o falsi positivi degli antivirus sui laptop aziendali:
-- La pipeline di CI/CD (`.github/workflows/release.yml`) integra l'azione ufficiale `SignPath/github-action-submit-signing-request@v2`.
-- `bham.exe` viene sottomesso a SignPath prima di creare portable e installer. Se la firma non viene concessa, la release esce comunque senza firma: per verificarla, Proprietà del file › Firme digitali. L'integrità si controlla sempre con il file `.sha256`.
+### 19.3 Verifica dei Pacchetti Windows
+I pacchetti Windows non sono firmati: SmartScreen può mostrare l'avviso «autore sconosciuto».
+- Scaricare BHAM solo dalla pagina ufficiale delle release su GitHub.
+- Calcolare l'impronta con `Get-FileHash .\bham-windows-x64-portable.zip` in PowerShell e confrontarla con il file `.sha256` della release. Se non coincide, non avviare il file.
 
 ### 19.4 Firma Digitale Autonoma su Linux (GPG & dpkg-sig)
-Mentre per Windows la firma è automatizzata con SignPath, per i pacchetti e rilasci Linux la firma crittografica viene gestita in piena autonomia tramite chiave GPG locale:
+Per i pacchetti Linux la firma crittografica può essere apposta in autonomia tramite chiave GPG locale:
 - **Script dedicato `./scripts/sign_linux.sh`:**
   - Esecuzione: `./scripts/sign_linux.sh` (chiave GPG predefinita) oppure `./scripts/sign_linux.sh <KEY_ID>`.
   - Calcola l'impronta crittografica SHA-256 di tutti i pacchetti generati (`bham_*.deb`, `bham-linux-x64.tar.gz`) producendo la tabella `SHA256SUMS`.

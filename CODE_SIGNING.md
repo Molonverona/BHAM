@@ -1,21 +1,35 @@
 # Code signing policy
 
-> **Status:** an application to SignPath Foundation has been submitted and is under review. **Current Windows packages are not signed**, so Windows may show an "unknown publisher" warning. Until then, verify downloads with the `.sha256` files published in every release.
+> **Status: Windows packages are not signed.** Windows may show an "unknown publisher" warning. Download BHAM only from the [official releases page](https://github.com/Molonverona/BHAM/releases) and verify the file as described below.
 
-Once the application is approved: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+## Verify a download
 
-## What will be signed
+Every package is published with a `.sha256` file. In PowerShell:
 
-Only `bham.exe`, built by [GitHub Actions](https://github.com/Molonverona/BHAM/actions) from the source code in this repository. The same file goes into the portable archive and the installer. Third-party components are never signed by this project.
+```powershell
+Get-FileHash .\bham-windows-x64-portable.zip
+```
+
+On Linux, with both files in the same folder:
+
+```bash
+sha256sum -c bham-linux-x64.tar.gz.sha256
+```
+
+The value must match the one in the `.sha256` file. If it does not, do not run the file.
+
+## How packages are built
+
+Packages are built by [GitHub Actions](https://github.com/Molonverona/BHAM/actions) from the source code in this repository.
 
 ## Roles
 
 BHAM is maintained by one person.
 
 - Committers and reviewers: [Molonverona](https://github.com/Molonverona)
-- Approvers: [Molonverona](https://github.com/Molonverona)
+- Release approver: [Molonverona](https://github.com/Molonverona)
 
-Changes proposed by others are reviewed before they are merged. Every signing request is approved manually, and a release is published only after all automated tests pass on Windows and Linux.
+Changes proposed by others are reviewed before they are merged. A release is published only after all automated tests pass on Windows and Linux.
 
 ## Privacy policy
 
@@ -47,4 +61,4 @@ Projects and logs are kept in `%LOCALAPPDATA%\BHAM` on Windows and `~/.local/sha
 
 ## Reporting a problem
 
-If a file claiming to be BHAM looks suspicious, [open an issue](https://github.com/Molonverona/BHAM/issues). Violations concerning a signed file can also be reported to support@signpath.io.
+If a file claiming to be BHAM looks suspicious, [open an issue](https://github.com/Molonverona/BHAM/issues).

@@ -103,10 +103,10 @@ BHAM è un'applicazione stand-alone per tecnici di collaudo, system integrator e
   - Concatenazione crittografica immutabile stile blockchain: ogni riga calcola `entry_hash = SHA-256(prev_hash + campi)`.
   - Auto-recovery degli intenti orfani al riavvio in caso di blackout o cadute di tensione.
   - Verifica forense dell'integrità del registro con rilevamento manomissioni ed esportazione JSON certificata.
-- **📦 Packaging Standalone Unificato & Firma Digitale (SignPath / GPG) (v0.9.0)**:
+- **📦 Packaging Standalone Unificato & Firma Linux (GPG) (v0.9.0)**:
   - Risoluzione runtime dei percorsi tramite `core/paths.py`: supporto per PyInstaller congelato (`sys._MEIPASS`), rilevamento modalità portatile (`portable.flag`) e fallback su percorsi standard di sistema (`%LOCALAPPDATA%` / `~/.local/share/bham`).
   - Installer Windows Inno Setup x64 pulito (`installer/bham.iss`).
-  - Pipeline GitHub Actions con firma autenticata Windows via SignPath (`SignPath/github-action-submit-signing-request@v2`).
+  - Pipeline GitHub Actions per i pacchetti Windows (non firmati) e Linux, con impronte SHA-256.
   - Script dedicato per firma digitale autonoma su Linux tramite GPG e dpkg-sig (`scripts/sign_linux.sh`).
 - **⚡ Banco Prova Operativo ("Field Operational Tools") & Override (v0.9.0)**:
   - **Modbus Quick Commander**: Lettura puntuale (FC01..FC04) e scrittura rapida (FC05, FC06, FC15, FC16) su Modbus RTU/TCP con decodifica scientifica multiformato (UInt16, Int16 signed, Float32 Big/Little Endian swapped, Hex, Coils).
@@ -456,9 +456,9 @@ BHAM/
 
 ## 🔏 Code signing policy
 
-La firma dei pacchetti Windows è stata richiesta a SignPath Foundation e **non è ancora attiva**: Windows può mostrare l'avviso «autore sconosciuto». Nel frattempo i download si verificano con i file `.sha256` della release.
+I pacchetti Windows **non sono firmati**: Windows può mostrare l'avviso «autore sconosciuto». Scaricare BHAM solo dalla [pagina delle release](https://github.com/Molonverona/BHAM/releases) e verificare il file con il relativo `.sha256`.
 
-- Responsabile di codice, revisioni e approvazione delle firme: [Molonverona](https://github.com/Molonverona)
+- Responsabile di codice, revisioni e release: [Molonverona](https://github.com/Molonverona)
 - **Privacy**: nessuna telemetria. BHAM non trasferisce informazioni ad altri sistemi se non su richiesta di chi lo installa o lo usa.
 - Dettagli, contatti di rete e disinstallazione: [CODE_SIGNING.md](CODE_SIGNING.md) (in inglese)
 

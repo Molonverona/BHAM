@@ -26,7 +26,7 @@ const MANUAL_DATA = {
       { id: "profiles", title: "16. Libreria Profili Modbus Industriali" },
       { id: "safemode", title: "17. Blocco Sicurezza Manovre (Safe Mode)" },
       { id: "audit", title: "18. Registro Manovre Certificato (WAL)" },
-      { id: "standalone", title: "19. Standalone (Portable/Install) & SignPath" },
+      { id: "standalone", title: "19. Standalone (Portable/Install) & Verifica" },
       { id: "watch_list", title: "20. Live Watch List & Polling Registri" },
       { id: "rs485_benchmark", title: "21. RS485 Stress Test & Latency Benchmark" },
       { id: "bms_export_mobile", title: "22. BMS Tag Exporter & Accesso Mobile QR" },
@@ -428,14 +428,14 @@ const MANUAL_DATA = {
         </ul>
       `,
       standalone: `
-        <h3>19. Standalone (Portable/Install) &amp; Firma Digitale SignPath</h3>
+        <h3>19. Standalone (Portable/Install) &amp; Verifica dei Pacchetti</h3>
         <p>BHAM supporta una distribuzione ibrida adatta sia all'esecuzione portatile da pendrive USB che all'installazione centralizzata su laptop aziendali.</p>
 
         <h4>📦 Modalità Operative (<code>core/paths.py</code>):</h4>
         <ul>
           <li><strong>Versione Portatile (Portable):</strong> Riconosce la presenza del file <code>portable.flag</code> e memorizza sessioni, log e profili direttamente nella cartella dell'eseguibile.</li>
           <li><strong>Versione Installata (Installed):</strong> Utilizza percorsi standard del sistema operativo (<code>%LOCALAPPDATA%\\BHAM</code> su Windows e <code>~/.local/share/bham</code> su Linux) per esecuzione sicura in sola lettura.</li>
-          <li><strong>Firma Digitale Windows (SignPath):</strong> Integrazione CI/CD con <code>SignPath/github-action-submit-signing-request@v2</code> per la firma autenticata dei binari Windows.</li>
+          <li><strong>Pacchetti Windows:</strong> non sono firmati, quindi può comparire l'avviso «autore sconosciuto». Scaricarli solo dalla pagina delle release e confrontare l'impronta SHA-256 con il file <code>.sha256</code>.</li>
           <li><strong>Firma Digitale Autonoma Linux (GPG):</strong> Script <code>./scripts/sign_linux.sh</code> per la firma autonoma locale di <code>.deb</code>, <code>.tar.gz</code> e <code>SHA256SUMS.asc</code> con la propria chiave GPG.</li>
         </ul>
       `,
@@ -712,7 +712,7 @@ const MANUAL_DATA = {
       { id: "profiles", title: "16. Industrial Modbus Profiles Library" },
       { id: "safemode", title: "17. Safe Mode Interlock" },
       { id: "audit", title: "18. Crash-Proof Audit Journal (WAL)" },
-      { id: "standalone", title: "19. Standalone Packaging & SignPath" },
+      { id: "standalone", title: "19. Standalone Packaging & Verification" },
       { id: "watch_list", title: "20. Live Watch List & Register Polling" },
       { id: "rs485_benchmark", title: "21. RS485 Stress Test & Latency Benchmark" },
       { id: "bms_export_mobile", title: "22. BMS Tag Exporter & Mobile QR LAN Access" },
@@ -1114,14 +1114,14 @@ const MANUAL_DATA = {
         </ul>
       `,
       standalone: `
-        <h3>19. Standalone Packaging (Portable / Installed) &amp; SignPath</h3>
+        <h3>19. Standalone Packaging (Portable / Installed) &amp; Verification</h3>
         <p>Dual-distribution architecture catering to portable thumb drive commissioning as well as managed enterprise workstations.</p>
 
         <h4>📦 Runtime Execution (<code>core/paths.py</code>):</h4>
         <ul>
           <li><strong>Portable Mode:</strong> Detects <code>portable.flag</code> to store all databases, logs, sessions, and journals strictly inside the local executable directory.</li>
           <li><strong>Installed Mode:</strong> Adheres to standard OS app data directories (<code>%LOCALAPPDATA%\\BHAM</code> on Windows and <code>~/.local/share/bham</code> on Linux).</li>
-          <li><strong>Windows Code Signing (SignPath):</strong> CI/CD workflow utilizing <code>SignPath/github-action-submit-signing-request@v2</code> for trusted digital signature of Windows binaries.</li>
+          <li><strong>Windows packages:</strong> they are not signed, so an "unknown publisher" warning may appear. Download them only from the releases page and compare the SHA-256 hash with the <code>.sha256</code> file.</li>
           <li><strong>Autonomous Linux Signing (GPG):</strong> Dedicated <code>./scripts/sign_linux.sh</code> tool to locally sign <code>.deb</code>, <code>.tar.gz</code>, and <code>SHA256SUMS.asc</code> with personal or corporate GPG keys.</li>
         </ul>
       `,
@@ -1398,7 +1398,7 @@ const MANUAL_DATA = {
       { id: "profiles", title: "16. Biblioteca Perfiles Modbus Industriales" },
       { id: "safemode", title: "17. Bloqueo de Seguridad (Safe Mode)" },
       { id: "audit", title: "18. Registro de Maniobras Certificado (WAL)" },
-      { id: "standalone", title: "19. Empaquetado Standalone & SignPath" },
+      { id: "standalone", title: "19. Empaquetado Standalone y Verificación" },
       { id: "watch_list", title: "20. Monitorización en Vivo (Watch List)" },
       { id: "rs485_benchmark", title: "21. Test de Estrés RS485 & Benchmark de Latencia" },
       { id: "bms_export_mobile", title: "22. Exportador BMS/SCADA & Acceso Móvil QR" },
@@ -1742,14 +1742,14 @@ const MANUAL_DATA = {
         </ul>
       `,
       standalone: `
-        <h3>19. Empaquetado Standalone (Portable / Instalador) &amp; SignPath</h3>
+        <h3>19. Empaquetado Standalone (Portable / Instalador) y Verificación</h3>
         <p>Distribución dual adaptada tanto a la ejecución directa desde memoria USB como a la instalación gestionada en ordenadores de empresa.</p>
 
         <h4>📦 Modos de Ejecución (<code>core/paths.py</code>):</h4>
         <ul>
           <li><strong>Modo Portable:</strong> Reconoce el archivo <code>portable.flag</code> y guarda sesiones, registros y perfiles directamente en la carpeta del ejecutable.</li>
           <li><strong>Modo Instalado:</strong> Emplea directorios estándar del sistema operativo (<code>%LOCALAPPDATA%\\BHAM</code> en Windows y <code>~/.local/share/bham</code> en Linux).</li>
-          <li><strong>Firma Digital Windows (SignPath):</strong> Integración en GitHub Actions con <code>SignPath/github-action-submit-signing-request@v2</code> para firma autenticada de binarios.</li>
+          <li><strong>Paquetes Windows:</strong> no están firmados, por lo que puede aparecer el aviso «editor desconocido». Descargarlos solo desde la página de versiones y comparar la huella SHA-256 con el archivo <code>.sha256</code>.</li>
           <li><strong>Firma Digital Autónoma Linux (GPG):</strong> Herramienta <code>./scripts/sign_linux.sh</code> para firmar localmente los paquetes <code>.deb</code>, <code>.tar.gz</code> y <code>SHA256SUMS.asc</code> con su clave GPG.</li>
         </ul>
       `,

@@ -9,7 +9,7 @@
 > - Repository: `https://github.com/Molonverona/BHAM`.
 > - **WinGet: non pubblicato.** Il pacchetto non è nel catalogo Microsoft e il workflow non invia nulla: genera solo il manifest con l'hash reale, allegato alla release, da proporre a mano.
 > - **`bacshelp.com/bham/…`: non attivo.** Gli indirizzi della Fase 5 sono una proposta. Il comando Linux funzionante usa GitHub (Fase 4).
-> - La firma SignPath viene richiesta a ogni release: controllare nel log del workflow che sia andata a buon fine.
+> - I pacchetti Windows non sono firmati: si verificano con i file `.sha256`.
 
 ---
 
@@ -158,7 +158,6 @@ git push origin vX.Y.Z
   - `bham-linux-x64.tar.gz` (binario Linux x86_64) + `.sha256`
   - `bham_X.Y.Z_amd64.deb` (pacchetto Debian/Ubuntu con servizio di sistema) + `.sha256`
   - `scripts/install.sh` (installer one-line per Linux)
-- Sottomette a SignPath la richiesta di firma digitale autenticata per i binari Windows.
 
 ---
 

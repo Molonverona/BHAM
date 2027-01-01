@@ -3,6 +3,10 @@
 > Registro cronologico delle sessioni di sviluppo.
 > File: `/home/giuliano/Documenti/BHAM/DEVLOG.md`
 
+## Sessione 38 – 2027-01-01 – PACCHETTI WINDOWS SENZA FIRMA
+- SignPath Foundation non ha accettato la domanda: richiesta di firma tolta dal workflow di release.
+- Documentazione corretta: i pacchetti Windows non sono firmati e si verificano con i file `.sha256`.
+
 ## Sessione 37 – 2026-12-31 – VERSIONE 1.6.2 (CORREZIONI)
 - Firma digitale verificabile anche da PowerShell 7; due MAC visti nello stesso istante sono un conflitto critico.
 - Release: richiesta SignPath corretta, pubblicazione vincolata ai controlli, `.sha256` del `.deb` utilizzabile.
